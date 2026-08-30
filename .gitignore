@@ -12,3 +12,8 @@ repo/
 .project
 .settings/
 .vscode/
+.discord-release-secrets.json
+.discord-release-key.bin
+.release-state/
+/session.txt
+/tools/session*.txt
