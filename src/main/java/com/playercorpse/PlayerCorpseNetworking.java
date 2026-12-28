@@ -1,14 +1,17 @@
 package com.playercorpse;
 
+import com.playercorpse.block.entity.GraveMarkerBlockEntity;
 import com.playercorpse.client.PlayerCorpseClientEvents;
 import com.playercorpse.client.PlayerCorpseHudArrow;
 import com.playercorpse.entity.PlayerCorpseEntity;
 import com.playercorpse.history.DeathHistoryEntry;
 import com.playercorpse.history.PlayerCorpseDeathHistoryData;
 import com.playercorpse.menu.PlayerCorpseMenu;
-import com.playercorpse.registry.PlayerCorpseMenus;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.stream.IntStream;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
@@ -60,6 +63,101 @@ public final class PlayerCorpseNetworking {
          PlayerCorpseNetworking.GraveSettingsSyncPayload.STREAM_CODEC,
          (payload, context) -> PlayerCorpseClientEvents.handleGraveSettingsSync(payload)
       );
+      registrar.playToClient(
+         PlayerCorpseNetworking.OpenInscriptionPayload.TYPE,
+         PlayerCorpseNetworking.OpenInscriptionPayload.STREAM_CODEC,
+         (payload, context) -> PlayerCorpseClientEvents.handleOpenInscription(payload)
+      );
+      registrar.playToServer(
+         PlayerCorpseNetworking.WriteInscriptionPayload.TYPE,
+         PlayerCorpseNetworking.WriteInscriptionPayload.STREAM_CODEC,
+         PlayerCorpseNetworking::handleWriteInscription
+      );
+      // Optional: clients with an older version can still join, they only do not see the body fall
+      registrar.optional().playToClient(
+         PlayerCorpseNetworking.CorpsePosePayload.TYPE,
+         PlayerCorpseNetworking.CorpsePosePayload.STREAM_CODEC,
+         (payload, context) -> PlayerCorpseClientEvents.handleCorpsePose(payload)
+      );
+   }
+
+   /** False for the machines of other mods that pretend to be a player. */
+   public static boolean canWrite(ServerPlayer player) {
+      return player.connection.hasChannel(OpenInscriptionPayload.TYPE);
+   }
+
+   public static void openInscription(ServerPlayer player, BlockPos grave) {
+      PacketDistributor.sendToPlayer(player, new OpenInscriptionPayload(grave), new CustomPacketPayload[0]);
+   }
+
+   private static void handleWriteInscription(PlayerCorpseNetworking.WriteInscriptionPayload payload, IPayloadContext context) {
+      if (context.player() instanceof ServerPlayer player) {
+         // Servers can have a filter for what players write, the same as for signs
+         List<Optional<String>> lines = payload.lines();
+         player.getTextFilter().processMessageBundle(lines.stream().map(line -> line.orElse("")).toList()).thenAcceptAsync(filtered -> {
+            if (!player.hasDisconnected()
+               && player.level().isLoaded(payload.grave())
+               && player.level().getBlockEntity(payload.grave()) instanceof GraveMarkerBlockEntity grave) {
+               grave.write(player, IntStream.range(0, lines.size()).mapToObj(i -> lines.get(i).map(line -> filtered.get(i).filteredOrEmpty())).toList());
+            }
+         }, player.server);
+      }
+   }
+
+   public record OpenInscriptionPayload(BlockPos grave) implements CustomPacketPayload {
+      public static final CustomPacketPayload.Type<OpenInscriptionPayload> TYPE = new CustomPacketPayload.Type<>(
+         ResourceLocation.fromNamespaceAndPath("playercorpse", "open_inscription")
+      );
+      public static final StreamCodec<RegistryFriendlyByteBuf, OpenInscriptionPayload> STREAM_CODEC = StreamCodec.composite(
+         BlockPos.STREAM_CODEC, OpenInscriptionPayload::grave, OpenInscriptionPayload::new
+      );
+
+      @Override
+      public CustomPacketPayload.Type<OpenInscriptionPayload> type() {
+         return TYPE;
+      }
+   }
+
+   /** A line that was left alone is empty here, see GraveMarkerBlockEntity#write. */
+   public record WriteInscriptionPayload(BlockPos grave, List<Optional<String>> lines) implements CustomPacketPayload {
+      public static final CustomPacketPayload.Type<WriteInscriptionPayload> TYPE = new CustomPacketPayload.Type<>(
+         ResourceLocation.fromNamespaceAndPath("playercorpse", "write_inscription")
+      );
+      public static final StreamCodec<RegistryFriendlyByteBuf, WriteInscriptionPayload> STREAM_CODEC = StreamCodec.composite(
+         BlockPos.STREAM_CODEC, WriteInscriptionPayload::grave,
+         ByteBufCodecs.optional(ByteBufCodecs.stringUtf8(256)).apply(ByteBufCodecs.list(GraveMarkerBlockEntity.LINES)).cast(), WriteInscriptionPayload::lines,
+         WriteInscriptionPayload::new
+      );
+
+      @Override
+      public CustomPacketPayload.Type<WriteInscriptionPayload> type() {
+         return TYPE;
+      }
+   }
+
+   public static void sendPose(ServerPlayer player, int entityId, int age, Fall pose) {
+      if (player.connection.hasChannel(CorpsePosePayload.TYPE)) {
+         PacketDistributor.sendToPlayer(player, new CorpsePosePayload(entityId, age, pose.save()), new CustomPacketPayload[0]);
+      }
+   }
+
+   /** How the body falls and lies, sent once to everyone who comes to see it. */
+   public record CorpsePosePayload(int entityId, int age, net.minecraft.nbt.CompoundTag pose) implements CustomPacketPayload {
+      public static final CustomPacketPayload.Type<CorpsePosePayload> TYPE = new CustomPacketPayload.Type<>(
+         net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("playercorpse", "corpse_pose")
+      );
+      public static final net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf, CorpsePosePayload> STREAM_CODEC =
+         net.minecraft.network.codec.StreamCodec.composite(
+            net.minecraft.network.codec.ByteBufCodecs.VAR_INT, CorpsePosePayload::entityId,
+            net.minecraft.network.codec.ByteBufCodecs.VAR_INT, CorpsePosePayload::age,
+            net.minecraft.network.codec.ByteBufCodecs.TRUSTED_COMPOUND_TAG, CorpsePosePayload::pose,
+            CorpsePosePayload::new
+         );
+
+      @Override
+      public CustomPacketPayload.Type<CorpsePosePayload> type() {
+         return TYPE;
+      }
    }
 
    private static void handleRequestDeathHistory(PlayerCorpseNetworking.RequestDeathHistoryPayload payload, IPayloadContext context) {
@@ -100,13 +198,37 @@ public final class PlayerCorpseNetworking {
 
    private static void handleTransferItems(PlayerCorpseNetworking.TransferItemsPayload payload, IPayloadContext context) {
       if (context.player() instanceof ServerPlayer serverPlayer) {
-         if (serverPlayer.containerMenu.getType() == PlayerCorpseMenus.CORPSE_MENU.get() && serverPlayer.containerMenu instanceof PlayerCorpseMenu corpseMenu) {
-            autoEquip(serverPlayer, corpseMenu.getEquipmentContainer());
-            transferAllInto(serverPlayer, corpseMenu.getEquipmentContainer());
-            restoreToOriginalSlots(serverPlayer, corpseMenu.getGeneralContainer(), corpseMenu.getGeneralOriginalSlots());
-            transferAllInto(serverPlayer, corpseMenu.getGeneralContainer());
+         if (serverPlayer.containerMenu instanceof PlayerCorpseMenu corpseMenu && corpseMenu.stillValid(serverPlayer)) {
+            quickRestoreAll(serverPlayer, corpseMenu.getEquipmentContainer(), corpseMenu.getGeneralContainer(), corpseMenu.getGeneralOriginalSlots());
          }
       }
+   }
+
+   /**
+    * Restores equipment into armor/offhand slots, restores general items into their original slots
+    * when free, and places any remaining items into available inventory slots without ever deleting items.
+    * Returns the number of stacks moved out of the corpse/grave.
+    */
+   public static int quickRestoreAll(
+      ServerPlayer serverPlayer, Container equipmentContainer, Container generalContainer, int[] originalSlots
+   ) {
+      int before = countNonEmptyStacks(equipmentContainer) + countNonEmptyStacks(generalContainer);
+      autoEquip(serverPlayer, equipmentContainer);
+      restoreToOriginalSlots(serverPlayer, generalContainer, originalSlots);
+      transferAllInto(serverPlayer, equipmentContainer);
+      transferAllInto(serverPlayer, generalContainer);
+      int after = countNonEmptyStacks(equipmentContainer) + countNonEmptyStacks(generalContainer);
+      return Math.max(0, before - after);
+   }
+
+   public static int countNonEmptyStacks(Container container) {
+      int count = 0;
+      for (int i = 0; i < container.getContainerSize(); i++) {
+         if (!container.getItem(i).isEmpty()) {
+            count++;
+         }
+      }
+      return count;
    }
 
    private static void autoEquip(ServerPlayer serverPlayer, Container equipmentContainer) {

@@ -1,0 +1,16 @@
+{
+  "entity.playercorpse.player_corpse": "Spielerleiche",
+  "entity.playercorpse.pet_corpse": "Totes Haustier",
+  "block.playercorpse.grave_marker": "Grab",
+  "key.categories.playercorpse": "Spielerleiche",
+  "key.playercorpse.open_death_history": "Todesverlauf öffnen",
+  "playercorpse.protected": "Die Leiche ist noch %s s für ihren Besitzer geschützt.",
+  "playercorpse.grave": "Grab",
+  "playercorpse.grave.of": "Grab von %s",
+  "playercorpse.grave.day": "1 Tag zusammen",
+  "playercorpse.grave.days": "%s Tage zusammen",
+  "playercorpse.grave.days_more": "Über %s Tage zusammen",
+  "playercorpse.grave.no_room": "Hier ist kein Platz für ein Grab.",
+  "playercorpse.grave.not_here": "Hier kannst du kein Grab graben.",
+  "playercorpse.inscription.title": "Inschrift bearbeiten"
+}

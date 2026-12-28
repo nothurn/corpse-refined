@@ -1,19 +1,28 @@
 package com.playercorpse.entity;
 
 import com.mojang.logging.LogUtils;
+import com.playercorpse.Burial;
 import com.playercorpse.CorpsePlacement;
+import com.playercorpse.CorpsePose;
+import com.playercorpse.Digging;
+import com.playercorpse.Fall;
 import com.playercorpse.PlayerCorpseConfig;
 import com.playercorpse.PlayerCorpseCorpseTracker;
+import com.playercorpse.PlayerCorpseNetworking;
+import com.playercorpse.SavedItems;
+import com.playercorpse.block.GraveStyle;
 import com.playercorpse.block.entity.GraveMarkerBlockEntity;
+import com.playercorpse.client.LocalHands;
+import com.playercorpse.menu.EntityLootContainer;
 import com.playercorpse.menu.PlayerCorpseMenu;
 import com.playercorpse.registry.PlayerCorpseEntities;
-import com.playercorpse.registry.PlayerCorpseBlocks;
 import com.playercorpse.registry.PlayerCorpseMenus;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.annotation.Nullable;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction.Axis;
 import net.minecraft.nbt.CompoundTag;
@@ -24,6 +33,8 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.network.syncher.SynchedEntityData.Builder;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -53,6 +64,11 @@ public class PlayerCorpseEntity extends LivingEntity {
       EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.OFFHAND
    };
    public static final int EQUIPMENT_SIZE = EQUIPMENT_SLOT_ORDER.length;
+   private static final long GRAVE_RETRY_TICKS = 200L;
+   /** Every new progress value is sent to the clients and makes them build a new texture, so it moves in small steps. */
+   private static final int PROGRESS_STEPS = 256;
+   /** Bit that vanilla leaves unused. A data field of its own would crash clients that still run an older version. */
+   private static final int FLAG_EMPTY = 2;
    private static final EntityDataAccessor<String> DATA_OWNER_NAME = SynchedEntityData.defineId(PlayerCorpseEntity.class, EntityDataSerializers.STRING);
    private static final EntityDataAccessor<Optional<UUID>> DATA_OWNER_UUID = SynchedEntityData.defineId(
       PlayerCorpseEntity.class, EntityDataSerializers.OPTIONAL_UUID
@@ -76,8 +92,13 @@ public class PlayerCorpseEntity extends LivingEntity {
    private static final EntityDataAccessor<ItemStack> DATA_EQUIPMENT_OFFHAND = SynchedEntityData.defineId(
       PlayerCorpseEntity.class, EntityDataSerializers.ITEM_STACK
    );
-   private final SimpleContainer inventory = new SimpleContainer(36);
-   private final SimpleContainer equipment = new SimpleContainer(EQUIPMENT_SIZE);
+   private static final EntityDataAccessor<Boolean> DATA_BISECTED = SynchedEntityData.defineId(PlayerCorpseEntity.class, EntityDataSerializers.BOOLEAN);
+   private static final EntityDataAccessor<Float> DATA_BISECT_RIP_X = SynchedEntityData.defineId(PlayerCorpseEntity.class, EntityDataSerializers.FLOAT);
+   private static final EntityDataAccessor<Float> DATA_BISECT_RIP_Z = SynchedEntityData.defineId(PlayerCorpseEntity.class, EntityDataSerializers.FLOAT);
+   private static final EntityDataAccessor<Integer> DATA_BISECT_SEED = SynchedEntityData.defineId(PlayerCorpseEntity.class, EntityDataSerializers.INT);
+   private static final EntityDataAccessor<Boolean> DATA_DIGGABLE = SynchedEntityData.defineId(PlayerCorpseEntity.class, EntityDataSerializers.BOOLEAN);
+   private final SimpleContainer inventory = new EntityLootContainer(this, 36);
+   private final SimpleContainer equipment = new EntityLootContainer(this, EQUIPMENT_SIZE);
    private DecayPhase phase = DecayPhase.HOLD_FRESH;
    /**
     * 2026-08-12c: changed from long to double to support fractional per-tick increments (see
@@ -99,11 +120,24 @@ public class PlayerCorpseEntity extends LivingEntity {
    private long emptyTicks;
    private boolean openedByAnyone;
    private boolean placementValidated;
+   /** How the body fell and lies; null only until it is worked out or has arrived. */
+   @Nullable
+   private Fall bodyPose;
+   private int poseAge;
+   private int sceneAge;
+   private long nextGraveAttempt;
+   private final Digging digging = new Digging();
+   @Nullable
+   private ServerPlayer digger;
    private final int[] generalOriginalSlot = new int[36];
    private double anchorX;
    private double anchorY;
    private double anchorZ;
    private boolean anchorSet;
+   /** Loaded somewhere else than where it was saved. */
+   private boolean carriedOff;
+   private String deathCauseText = "";
+   private long deathEpochSec = 0L;
    private static final double HITBOX_HALF_LENGTH = 0.9;
    private static final double HITBOX_HALF_WIDTH = 0.3;
    private static final double HITBOX_HEIGHT = 0.6;
@@ -116,6 +150,18 @@ public class PlayerCorpseEntity extends LivingEntity {
       }
 
       return -1;
+   }
+
+   /** The player inventory continues after its 36 general slots with feet, legs, chest, head and offhand (36 to 40). */
+   public static int equipmentIndexForPlayerInventorySlot(int playerSlot) {
+      return switch (playerSlot) {
+         case 36 -> equipmentContainerIndex(EquipmentSlot.FEET);
+         case 37 -> equipmentContainerIndex(EquipmentSlot.LEGS);
+         case 38 -> equipmentContainerIndex(EquipmentSlot.CHEST);
+         case 39 -> equipmentContainerIndex(EquipmentSlot.HEAD);
+         case 40 -> equipmentContainerIndex(EquipmentSlot.OFFHAND);
+         default -> -1;
+      };
    }
 
    public static EquipmentSlot equipmentSlotAt(int index) {
@@ -146,6 +192,10 @@ public class PlayerCorpseEntity extends LivingEntity {
    }
 
    protected AABB makeBoundingBox() {
+      if (this.bodyPose != null) {
+         return this.bodyPose.box().move(this.position().subtract(this.bodyPose.restingPlace()));
+      }
+
       boolean longAlongX = this.getDirection().getAxis() == Axis.X;
       double halfX = longAlongX ? 0.9 : 0.3;
       double halfZ = longAlongX ? 0.3 : 0.9;
@@ -206,19 +256,6 @@ public class PlayerCorpseEntity extends LivingEntity {
       this.entityData.set(DATA_PHASE_PROGRESS, 0.0F);
    }
 
-   /**
-    * Roughly equivalent to the old single-scalar system's "decay progress
-    * reached 1.0" moment (right as the shroud finished building) - kept as a
-    * named check since PlayerCorpseCorpseTracker's HUD-arrow sync still gates
-    * on it. Deliberately preserves the known, accepted gap from RECOVERY.md
-    * section 7: the arrow stops tracking once the shroud is fully built,
-    * long before the corpse could ever reach the grave-marker spawn moment -
-    * this was never fixed historically and isn't being fixed here either.
-    */
-   public boolean isDecayed() {
-      return this.getDecayPhase().ordinal() >= DecayPhase.HOLD_FULL_SHROUD.ordinal();
-   }
-
    public boolean hasBeenOpened() {
       return this.openedByAnyone;
    }
@@ -239,6 +276,79 @@ public class PlayerCorpseEntity extends LivingEntity {
       return DeathCauseCategory.values()[this.entityData.get(DATA_DEATH_CAUSE)];
    }
 
+   public void setDeathDetails(String causeText, long epochSec) {
+      this.deathCauseText = causeText != null ? causeText.trim() : "";
+      this.deathEpochSec = Math.max(0L, epochSec);
+   }
+
+   public String getDeathCauseText() {
+      return this.deathCauseText;
+   }
+
+   public long getDeathEpochSec() {
+      return this.deathEpochSec;
+   }
+
+   public long getRemainingOwnerLockSeconds(ServerPlayer player) {
+      long lockSec = PlayerCorpseConfig.OWNER_ONLY_LOOT_SECONDS.get();
+      if (lockSec <= 0L) {
+         return 0L;
+      }
+      Optional<UUID> owner = this.getOwnerUuid();
+      if (owner.isEmpty() || owner.get().equals(player.getUUID()) || player.hasPermissions(2)) {
+         return 0L;
+      }
+      long elapsedSec = this.ageInTicks / 20L;
+      return Math.max(0L, lockSec - elapsedSec);
+   }
+
+   public static String formatDeathSummary(String ownerName, String causeText, long deathEpochSec) {
+      StringBuilder sb = new StringBuilder();
+      if (ownerName != null && !ownerName.isBlank()) {
+         sb.append(ownerName);
+      }
+      if (causeText != null && !causeText.isBlank()) {
+         if (!sb.isEmpty()) {
+            sb.append(" · ");
+         }
+         sb.append(causeText);
+      }
+      if (deathEpochSec > 0L) {
+         long ageSec = Math.max(0L, (System.currentTimeMillis() / 1000L) - deathEpochSec);
+         String ago = ageSec < 60L ? ageSec + "s ago" : (ageSec / 60L) + "m ago";
+         if (!sb.isEmpty()) {
+            sb.append(" (").append(ago).append(')');
+         }
+      }
+      return sb.toString();
+   }
+
+   public void setBisected(boolean bisected, float ripX, float ripZ, int seed) {
+      float len = Mth.sqrt(ripX * ripX + ripZ * ripZ);
+      float nx = len > 1.0E-4F ? ripX / len : 1.0F;
+      float nz = len > 1.0E-4F ? ripZ / len : 0.0F;
+      this.entityData.set(DATA_BISECTED, bisected);
+      this.entityData.set(DATA_BISECT_RIP_X, nx);
+      this.entityData.set(DATA_BISECT_RIP_Z, nz);
+      this.entityData.set(DATA_BISECT_SEED, seed);
+   }
+
+   public boolean isBisected() {
+      return (Boolean)this.entityData.get(DATA_BISECTED);
+   }
+
+   public float getBisectRipX() {
+      return (Float)this.entityData.get(DATA_BISECT_RIP_X);
+   }
+
+   public float getBisectRipZ() {
+      return (Float)this.entityData.get(DATA_BISECT_RIP_Z);
+   }
+
+   public int getBisectSeed() {
+      return (Integer)this.entityData.get(DATA_BISECT_SEED);
+   }
+
    public SimpleContainer getInventory() {
       return this.inventory;
    }
@@ -255,12 +365,130 @@ public class PlayerCorpseEntity extends LivingEntity {
       return this.generalOriginalSlot;
    }
 
-   private boolean isInventoryEmpty() {
+   public boolean isInventoryEmpty() {
       return this.inventory.isEmpty() && this.equipment.isEmpty();
+   }
+
+   public void setBodyPose(Fall pose, int age) {
+      this.bodyPose = pose;
+      this.poseAge = age;
+      if (this.level().isClientSide()) {
+         // Tells The Crooked Crawler that this corpse draws the torn halves itself, from the first moment on
+         this.getPersistentData().putInt("playercorpse_falls", pose.torn() ? pose.seed : -1);
+         pose.tick(this.level(), age);
+         return;
+      }
+
+      Vec3 place = pose.restingPlace();
+      this.setYRot(pose.restingYaw());
+      this.setYBodyRot(this.getYRot());
+      this.setYHeadRot(this.getYRot());
+      this.setPos(place.x, Math.max(place.y, this.level().getMinBuildHeight()), place.z);
+      this.anchorHere();
+      this.placementValidated = true;
+   }
+
+   @Nullable
+   public Fall getBodyPose() {
+      return this.bodyPose;
+   }
+
+   /** How much of the blood and the bones on the ground can be seen, 0 to 1. */
+   public float sceneShown(float partialTick) {
+      return Mth.clamp((this.sceneAge + partialTick - 8.0F) / 50.0F, 0.0F, 1.0F);
+   }
+
+   public int getPoseAge() {
+      return this.poseAge;
+   }
+
+   @Override
+   public void startSeenByPlayer(ServerPlayer player) {
+      super.startSeenByPlayer(player);
+      if (this.bodyPose != null) {
+         PlayerCorpseNetworking.sendPose(player, this.getId(), this.poseAge, this.bodyPose);
+      }
+   }
+
+   /** The halves of a torn body and a body still falling reach beyond the box one clicks on. */
+   @Override
+   public AABB getBoundingBoxForCulling() {
+      return this.getBoundingBox().inflate(this.isBisected() ? 5.0 : 2.5);
+   }
+
+   private void tickPose() {
+      this.poseAge++;
+      if (this.level().isClientSide()) {
+         if (this.bodyPose == null && this.tickCount > 20) {
+            // The server runs an older version and sends nothing
+            this.bodyPose = this.oldPose();
+         }
+
+         if (this.bodyPose != null) {
+            this.bodyPose.tick(this.level(), this.poseAge);
+            if (this.bodyPose.torn()) {
+               this.bodyPose.tickPieces(this.level(), this.poseAge);
+               // Fades in once the scene of The Crooked Crawler is over, and at once if there never was one
+               this.sceneAge = this.getPersistentData().contains("crookedcrawler_scene") ? 0 : this.poseAge > 400 && this.sceneAge == 0 && this.tickCount < 40 ? 60 : this.sceneAge + 1;
+            }
+         }
+      }
+   }
+
+   private Fall oldPose() {
+      this.poseAge = 1_000_000;
+      return CorpsePose.lying(this.level(), this.position(), this.getYRot(), this.isBisected(), this.getBisectRipX(), this.getBisectRipZ(), this.getBisectSeed());
+   }
+
+   /** How deep the body has sunk into its grave, 0 to 1. */
+   public float buriedDepth(float partialTick) {
+      return this.digging.depth(partialTick);
+   }
+
+   @Override
+   public void handleEntityEvent(byte id) {
+      if (id == Burial.DIG_EVENT) {
+         this.digging.click();
+      } else {
+         super.handleEntityEvent(id);
+      }
+   }
+
+   private void tickBurial(ServerLevel level) {
+      ServerPlayer player = this.digger;
+      if (player == null) {
+         return;
+      }
+
+      if (player.isRemoved() || !player.isAlive() || player.level() != level) {
+         this.digger = null;
+      } else if (this.digging.isFinished()) {
+         this.digger = null;
+         this.digging.reset();
+         GraveMarkerBlockEntity grave = Burial.mayFinish(player, this) ? this.placeGrave(level, GraveStyle.STONE, player) : null;
+         if (grave != null) {
+            this.discard();
+            Burial.finish(level, grave, player);
+         }
+      } else if (this.digging.wasSingleClick()) {
+         this.digger = null;
+         if (!this.isInventoryEmpty() && player.canInteractWithEntity(this, 1.0)) {
+            this.open(player);
+         }
+      }
    }
 
    public void tick() {
       super.tick();
+      this.tickPose();
+      this.digging.tick();
+      if (this.level() instanceof ServerLevel serverLevel) {
+         this.tickBurial(serverLevel);
+         if (this.isRemoved()) {
+            return;
+         }
+      }
+
       if (!this.placementValidated && this.level() instanceof ServerLevel serverLevel) {
          this.placementValidated = true;
          Vec3 previousPosition = this.position();
@@ -281,6 +509,14 @@ public class PlayerCorpseEntity extends LivingEntity {
          // anchorSet was historically not persisted. Re-anchor after the
          // one-time validation so old saved corpses remain fixed too.
          this.anchorHere();
+         // Saved before bodies could fall: it gets its own way of lying now and keeps it
+         Fall pose = this.oldPose();
+         this.setBodyPose(pose, this.poseAge);
+         for (ServerPlayer player : serverLevel.players()) {
+            if (serverLevel.getChunkSource().chunkMap.getPlayers(this.chunkPosition(), false).contains(player)) {
+               PlayerCorpseNetworking.sendPose(player, this.getId(), this.poseAge, pose);
+            }
+         }
       }
 
       if (!this.getDeltaMovement().equals(Vec3.ZERO)) {
@@ -308,9 +544,10 @@ public class PlayerCorpseEntity extends LivingEntity {
       }
 
       if (!this.level().isClientSide()) {
-         PlayerCorpseConfig.migrateDecayDefaults();
          this.syncEquipmentDisplay();
          this.syncHeldItemDisplay();
+         this.setSharedFlag(FLAG_EMPTY, this.isInventoryEmpty());
+         this.entityData.set(DATA_DIGGABLE, Burial.isOn());
          this.ageInTicks++;
          if (this.isInventoryEmpty()) {
             this.emptyTicks++;
@@ -342,10 +579,14 @@ public class PlayerCorpseEntity extends LivingEntity {
       };
    }
 
+   private static float steppedProgress(double progress) {
+      return (float)Mth.floor(Mth.clamp(progress, 0.0, 1.0) * PROGRESS_STEPS) / PROGRESS_STEPS;
+   }
+
    private void tickDecayPhase() {
       this.phaseTicks += this.environmentalDecayRate();
       long duration = durationTicksFor(this.phase);
-      float progress = Mth.clamp((float)(this.phaseTicks / (double)duration), 0.0F, 1.0F);
+      float progress = steppedProgress(this.phaseTicks / (double)duration);
       if (progress != this.getPhaseProgress()) {
          this.entityData.set(DATA_PHASE_PROGRESS, progress);
       }
@@ -408,61 +649,54 @@ public class PlayerCorpseEntity extends LivingEntity {
     * empty containers, it just transfers nothing, same method, no special-casing needed.
    */
    private void completeAshAndDiscard() {
+      if (this.ageInTicks < this.nextGraveAttempt) {
+         return;
+      }
+
       boolean shouldSpawnMarker = (Boolean)PlayerCorpseConfig.GRAVE_MARKERS_ENABLED.get()
          && (!this.isInventoryEmpty() || (Boolean)PlayerCorpseConfig.ALWAYS_SPAWN_GRAVE_MARKER.get());
-      if (shouldSpawnMarker && this.level() instanceof ServerLevel serverLevel) {
-         double groundY = findGroundY(serverLevel, this.blockPosition());
-         BlockPos gravePos = BlockPos.containing(this.getX(), groundY, this.getZ());
-         if (serverLevel.getBlockState(gravePos).canBeReplaced()
-            && serverLevel.setBlock(gravePos, PlayerCorpseBlocks.GRAVE_MARKER.get().defaultBlockState(), 3)
-            && serverLevel.getBlockEntity(gravePos) instanceof GraveMarkerBlockEntity grave) {
-            grave.transferFrom(this.inventory, this.equipment, this.generalOriginalSlot);
-         } else {
-            LOGGER.error("[PlayerCorpse] Could not place persistent grave block at {}; dropping its remaining contents", gravePos);
+      if (shouldSpawnMarker && this.level() instanceof ServerLevel serverLevel && this.placeGrave(serverLevel, GraveStyle.CROSS, null) == null && !this.isInventoryEmpty()) {
+         // No room for a grave anywhere near. Keep the corpse with everything in it and look again later.
+         if (this.nextGraveAttempt == 0L) {
+            LOGGER.warn("[PlayerCorpse] No room for a grave near {}; the corpse stays there until there is", this.blockPosition());
          }
+
+         this.nextGraveAttempt = this.ageInTicks + GRAVE_RETRY_TICKS;
+         return;
       }
 
       this.discard();
    }
 
-   /**
-    * BUG 4 fix: the marker used to spawn at this.getY() directly. Read
-    * through this.getY()'s actual provenance end to end (PlayerCorpseEvents
-    * sets it once at death via findSafeCorpsePos - the same non-solid block
-    * the dying player's own feet occupied - then tick()'s anchor logic pins
-    * it there unchanged for the corpse's entire lifetime) and through
-    * makeBoundingBox()'s own [y, y+0.6] hitbox, which is bottom-anchored at
-    * y, not centered around it. Both say this.getY() should already BE
-    * ground level, not a torso-centered offset - I could not reproduce a
-    * concrete Y-miscalculation by reading the code alone.
-    *
-    * Searching down for solid ground at spawn time anyway, rather than
-    * trusting the inherited value: this runs up to ~12,600 ticks (10.5
-    * real-world minutes, RECOVERY.md section 7's default total) after that
-    * Y was captured, and unlike the corpse's own tick() there is no anchor
-    * re-asserting it - terrain within that window (dug out, blown up,
-    * flooded/drained) can change the actual solid surface out from under a
-    * value that was only ever correct at the moment of death. This removes
-    * that dependency entirely instead of patching one specific cause -
-    * same reasoning findSafeCorpsePos already applies for the corpse's own
-    * spawn, just searching down for the first solid block instead of up
-    * for the first clear one.
-    */
-   private static double findGroundY(ServerLevel level, BlockPos start) {
-      BlockPos.MutableBlockPos pos = start.mutable();
-      for (int i = 0; i < 16; i++) {
-         if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
-            return pos.getY() + 1;
+   @Nullable
+   private GraveMarkerBlockEntity placeGrave(ServerLevel level, GraveStyle style, @Nullable ServerPlayer digger) {
+      GraveMarkerBlockEntity grave = Burial.makeGrave(level, this.blockPosition(), this.getOwnerUuid().orElse(null), style, digger);
+      if (grave != null) {
+         grave.transferFrom(this.inventory, this.equipment, this.generalOriginalSlot);
+         grave.copyOwnerAndDeathMetadata(this.getOwnerUuid().orElse(null), this.getOwnerName(), this.deathCauseText, this.deathEpochSec);
+         if (style.hasInscription()) {
+            grave.dug(digger, Component.empty(), Component.literal(this.getOwnerName()));
          }
-
-         pos.move(0, -1, 0);
       }
 
-      return start.getY();
+      return grave;
+   }
+
+   @Override
+   public void onAddedToLevel() {
+      super.onAddedToLevel();
+      if (this.carriedOff && this.level() instanceof ServerLevel serverLevel) {
+         this.carriedOff = false;
+         PlayerCorpseCorpseTracker.carriedOff(serverLevel, this);
+      }
    }
 
    public void remove(RemovalReason reason) {
-      if (!this.level().isClientSide() && !this.isInventoryEmpty()) {
+      if (reason.shouldDestroy() && this.level() instanceof ServerLevel serverLevel) {
+         PlayerCorpseCorpseTracker.stopTracking(serverLevel, this);
+      }
+
+      if (reason.shouldDestroy() && !this.level().isClientSide() && !this.isInventoryEmpty()) {
          this.dropContainer(this.inventory);
          this.dropContainer(this.equipment);
       }
@@ -487,30 +721,74 @@ public class PlayerCorpseEntity extends LivingEntity {
       }
 
       if (!this.level().isClientSide() && player instanceof ServerPlayer serverPlayer) {
-         if (!this.openedByAnyone) {
-            this.openedByAnyone = true;
+         long lockedSec = this.getRemainingOwnerLockSeconds(serverPlayer);
+         if (lockedSec > 0L) {
+            serverPlayer.displayClientMessage(
+               Component.literal("Corpse is protected for its owner (" + lockedSec + "s left).").withStyle(ChatFormatting.RED),
+               true
+            );
+            return InteractionResult.sidedSuccess(false);
          }
 
-         if (this.level() instanceof ServerLevel serverLevel) {
-            PlayerCorpseCorpseTracker.onCorpseOpened(serverLevel, this);
+         if (Burial.wantsToDig(player, player.getItemInHand(hand)) && this.level() instanceof ServerLevel serverLevel) {
+            this.digger = serverPlayer;
+            this.digging.click();
+            Burial.digOnce(serverLevel, this);
+            return InteractionResult.sidedSuccess(false);
          }
 
-         Component title = (Component)(this.getCustomName() != null ? this.getCustomName() : Component.literal("Corpse"));
-         serverPlayer.openMenu(
-            new SimpleMenuProvider(
-               (containerId, playerInventory, p) -> new PlayerCorpseMenu(
-                  (MenuType<?>)PlayerCorpseMenus.CORPSE_MENU.get(), containerId, playerInventory, this.equipment, this.inventory, this.generalOriginalSlot
-               ),
-               title
-            )
-         );
+         this.open(serverPlayer);
       }
 
       return InteractionResult.sidedSuccess(this.level().isClientSide());
    }
 
+   private void open(ServerPlayer serverPlayer) {
+      if (!this.openedByAnyone) {
+         this.openedByAnyone = true;
+      }
+
+      if (this.level() instanceof ServerLevel serverLevel) {
+         PlayerCorpseCorpseTracker.stopTracking(serverLevel, this);
+      }
+
+      if (serverPlayer.isShiftKeyDown() && PlayerCorpseConfig.QUICK_RESTORE_ON_SNEAK.get()) {
+         int restored = PlayerCorpseNetworking.quickRestoreAll(serverPlayer, this.equipment, this.inventory, this.generalOriginalSlot);
+         int remaining = PlayerCorpseNetworking.countNonEmptyStacks(this.equipment)
+            + PlayerCorpseNetworking.countNonEmptyStacks(this.inventory);
+         if (restored > 0) {
+            this.level().playSound(null, this.getX(), this.getY() + 0.4, this.getZ(), SoundEvents.ITEM_PICKUP, SoundSource.PLAYERS, 0.75F, 1.0F);
+            String summary = remaining == 0
+               ? "Restored " + restored + " stack(s) into original slots."
+               : "Restored " + restored + " stack(s) (" + remaining + " left in corpse).";
+            serverPlayer.displayClientMessage(Component.literal(summary).withStyle(ChatFormatting.GREEN), true);
+         } else if (remaining == 0) {
+            serverPlayer.displayClientMessage(Component.literal("Corpse is empty.").withStyle(ChatFormatting.GRAY), true);
+         } else {
+            serverPlayer.displayClientMessage(Component.literal("Inventory full (" + remaining + " stack(s) left in corpse).").withStyle(ChatFormatting.YELLOW), true);
+         }
+         return;
+      }
+
+      String deathInfo = formatDeathSummary(this.getOwnerName(), this.deathCauseText, this.deathEpochSec);
+      if (!deathInfo.isEmpty()) {
+         serverPlayer.displayClientMessage(Component.literal(deathInfo).withStyle(ChatFormatting.GRAY), true);
+      }
+
+      Component title = (Component)(this.getCustomName() != null ? this.getCustomName() : Component.literal("Corpse"));
+      serverPlayer.openMenu(
+         new SimpleMenuProvider(
+            (containerId, playerInventory, p) -> new PlayerCorpseMenu(
+               (MenuType<?>)PlayerCorpseMenus.CORPSE_MENU.get(), containerId, playerInventory, this.equipment, this.inventory, this.generalOriginalSlot
+            ),
+            title
+         )
+      );
+   }
+
+   /** With nothing left to take, clicks go through to whatever is behind the corpse, unless someone wants to bury it. */
    public boolean isPickable() {
-      return true;
+      return !this.getSharedFlag(FLAG_EMPTY) || this.level().isClientSide() && this.entityData.get(DATA_DIGGABLE) && LocalHands.wantToDig();
    }
 
    public boolean isPushable() {
@@ -550,7 +828,8 @@ public class PlayerCorpseEntity extends LivingEntity {
       };
    }
 
-   private void syncEquipmentDisplay() {
+   /** Also called before the corpse enters the world: otherwise it lies there without its armor for the first moments. */
+   public void syncEquipmentDisplay() {
       for (int i = 0; i < EQUIPMENT_SIZE; i++) {
          EntityDataAccessor<ItemStack> accessor = syncedEquipmentAccessor(EQUIPMENT_SLOT_ORDER[i]);
          ItemStack current = this.equipment.getItem(i);
@@ -611,11 +890,15 @@ public class PlayerCorpseEntity extends LivingEntity {
       builder.define(DATA_EQUIPMENT_LEGS, ItemStack.EMPTY);
       builder.define(DATA_EQUIPMENT_FEET, ItemStack.EMPTY);
       builder.define(DATA_EQUIPMENT_OFFHAND, ItemStack.EMPTY);
+      builder.define(DATA_BISECTED, false);
+      builder.define(DATA_BISECT_RIP_X, 1.0F);
+      builder.define(DATA_BISECT_RIP_Z, 0.0F);
+      builder.define(DATA_BISECT_SEED, 0);
+      builder.define(DATA_DIGGABLE, false);
    }
 
    public void addAdditionalSaveData(CompoundTag compound) {
-      compound.put("Items", this.inventory.createTag(this.registryAccess()));
-      compound.put("Equipment", this.equipment.createTag(this.registryAccess()));
+      SavedItems.save(compound, this.inventory, this.generalOriginalSlot, this.equipment, this.registryAccess());
       compound.putString("OwnerName", this.getOwnerName());
       this.getOwnerUuid().ifPresent(uuid -> compound.putUUID("OwnerUUID", uuid));
       compound.putString("DecayPhase", this.phase.name());
@@ -625,18 +908,30 @@ public class PlayerCorpseEntity extends LivingEntity {
       compound.putBoolean("OpenedByAnyone", this.openedByAnyone);
       compound.putLong("AgeInTicks", this.ageInTicks);
       compound.putLong("EmptyTicks", this.emptyTicks);
-      compound.putIntArray("GeneralOriginalSlots", this.generalOriginalSlot);
       compound.putByte("DeathCause", (byte)this.getDeathCauseCategory().ordinal());
       if (!this.getHeldItemForRender().isEmpty()) {
          compound.put("HeldItemForRender", this.getHeldItemForRender().save(this.registryAccess()));
       }
+      if (this.bodyPose != null) {
+         compound.put("BodyPose", this.bodyPose.save());
+         compound.putInt("BodyPoseAge", this.poseAge);
+      }
+      if (this.isBisected()) {
+         compound.putBoolean("Bisected", true);
+         compound.putFloat("BisectRipX", this.getBisectRipX());
+         compound.putFloat("BisectRipZ", this.getBisectRipZ());
+         compound.putInt("BisectSeed", this.getBisectSeed());
+      }
+      if (!this.deathCauseText.isEmpty()) {
+         compound.putString("DeathCauseText", this.deathCauseText);
+      }
+      if (this.deathEpochSec > 0L) {
+         compound.putLong("DeathEpochSec", this.deathEpochSec);
+      }
    }
 
    public void readAdditionalSaveData(CompoundTag compound) {
-      this.inventory.fromTag(compound.getList("Items", 10), this.registryAccess());
-      if (compound.contains("Equipment")) {
-         this.equipment.fromTag(compound.getList("Equipment", 10), this.registryAccess());
-      }
+      SavedItems.load(compound, this.inventory, this.generalOriginalSlot, this.equipment, this.registryAccess());
 
       this.entityData.set(DATA_OWNER_NAME, compound.getString("OwnerName"));
       if (compound.hasUUID("OwnerUUID")) {
@@ -658,15 +953,10 @@ public class PlayerCorpseEntity extends LivingEntity {
       // by a pre-2026-08-12c build, since CompoundTag#getDouble returns 0.0 against a stored LongTag).
       this.phaseTicks = compound.getDouble("PhaseTicks");
       long durationForSavedPhase = durationTicksFor(savedPhase);
-      this.entityData.set(DATA_PHASE_PROGRESS, Mth.clamp((float)(this.phaseTicks / (double)durationForSavedPhase), 0.0F, 1.0F));
+      this.entityData.set(DATA_PHASE_PROGRESS, steppedProgress(this.phaseTicks / (double)durationForSavedPhase));
       this.openedByAnyone = compound.getBoolean("OpenedByAnyone");
       this.ageInTicks = compound.getLong("AgeInTicks");
       this.emptyTicks = compound.getLong("EmptyTicks");
-      int[] savedOriginalSlots = compound.getIntArray("GeneralOriginalSlots");
-      if (savedOriginalSlots.length == 36) {
-         System.arraycopy(savedOriginalSlots, 0, this.generalOriginalSlot, 0, 36);
-      }
-
       int deathCauseOrdinal = compound.getByte("DeathCause") & 255;
       if (deathCauseOrdinal < DeathCauseCategory.values().length) {
          this.entityData.set(DATA_DEATH_CAUSE, (byte)deathCauseOrdinal);
@@ -674,6 +964,31 @@ public class PlayerCorpseEntity extends LivingEntity {
 
       if (compound.contains("HeldItemForRender")) {
          this.entityData.set(DATA_HELD_ITEM, ItemStack.parseOptional(this.registryAccess(), compound.getCompound("HeldItemForRender")));
+      }
+      if (compound.getBoolean("Bisected")) {
+         this.setBisected(
+            true,
+            compound.contains("BisectRipX") ? compound.getFloat("BisectRipX") : 1.0F,
+            compound.contains("BisectRipZ") ? compound.getFloat("BisectRipZ") : 0.0F,
+            compound.getInt("BisectSeed")
+         );
+      }
+      this.deathCauseText = compound.getString("DeathCauseText");
+      this.deathEpochSec = compound.getLong("DeathEpochSec");
+      if (compound.contains("BodyPose")) {
+         this.bodyPose = Fall.load(compound.getCompound("BodyPose"));
+         this.poseAge = compound.getInt("BodyPoseAge");
+         if (this.bodyPose != null) {
+            Vec3 place = this.bodyPose.restingPlace();
+            if (new Vec3(place.x, Math.max(place.y, this.level().getMinBuildHeight()), place.z).distanceToSqr(this.position()) < 1.0) {
+               this.placementValidated = true;
+               this.anchorHere();
+            } else {
+               // Something carried it off, such as The Crooked Crawler into its burrow. It lies down anew where it is now
+               this.bodyPose = null;
+               this.carriedOff = true;
+            }
+         }
       }
    }
 }

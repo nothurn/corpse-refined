@@ -1,6 +1,16 @@
 {
   "entity.playercorpse.player_corpse": "Player Corpse",
+  "entity.playercorpse.pet_corpse": "Pet Corpse",
   "block.playercorpse.grave_marker": "Grave Marker",
   "key.categories.playercorpse": "Player Corpse",
-  "key.playercorpse.open_death_history": "Open Death History"
+  "key.playercorpse.open_death_history": "Open Death History",
+  "playercorpse.protected": "Corpse is protected for its owner (%ss left).",
+  "playercorpse.grave": "Grave",
+  "playercorpse.grave.of": "%s's Grave",
+  "playercorpse.grave.day": "1 day together",
+  "playercorpse.grave.days": "%s days together",
+  "playercorpse.grave.days_more": "Over %s days together",
+  "playercorpse.grave.no_room": "There is no room for a grave here.",
+  "playercorpse.grave.not_here": "You cannot dig a grave here.",
+  "playercorpse.inscription.title": "Edit Inscription"
 }

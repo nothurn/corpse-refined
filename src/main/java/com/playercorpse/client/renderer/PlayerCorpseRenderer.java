@@ -1,20 +1,30 @@
 package com.playercorpse.client.renderer;
 
+import com.google.common.collect.Iterables;
 import com.mojang.authlib.GameProfile;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.logging.LogUtils;
 import com.mojang.math.Axis;
+import com.playercorpse.Fall;
+import com.playercorpse.Ragdoll;
 import com.playercorpse.client.PlayerCorpseSkinResolver;
 import com.playercorpse.entity.DecayPhase;
 import com.playercorpse.entity.PlayerCorpseEntity;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.client.model.HumanoidArmorModel;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.model.geom.ModelLayers;
@@ -25,6 +35,7 @@ import net.minecraft.client.model.geom.builders.CubeListBuilder;
 import net.minecraft.client.model.geom.builders.LayerDefinition;
 import net.minecraft.client.model.geom.builders.MeshDefinition;
 import net.minecraft.client.model.geom.builders.PartDefinition;
+import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
@@ -37,15 +48,25 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.client.resources.PlayerSkin;
 import net.minecraft.client.resources.PlayerSkin.Model;
+import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.ModelManager;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.util.FastColor.ARGB32;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.fml.ModList;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 import org.slf4j.Logger;
 import javax.annotation.Nullable;
 
 public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntity, HumanoidModel<PlayerCorpseEntity>> {
+   /** So far a body sinks while it is being buried. */
+   private static final float BURIED_DEPTH = 0.5F;
    private static final Logger LOGGER = LogUtils.getLogger();
    private static final ResourceLocation SKELETON_TEXTURE = ResourceLocation.withDefaultNamespace("textures/entity/skeleton/skeleton.png");
    /**
@@ -76,6 +97,18 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
    private static final ResourceLocation[] SHROUD_STAGE_TEXTURES = new ResourceLocation[9];
    private static final int ASH_STAGE_COUNT = 9;
    private static final ResourceLocation[] ASH_STAGE_TEXTURES = new ResourceLocation[9];
+   /** The body being drawn right now, whole or one of two halves; the models take their pose from it (always reset in finally). */
+   @Nullable
+   private static BodyShape activeShape;
+   /** The same body when it has come to rest, and how far the things in its hands have sunk onto their side by now. */
+   private static BodyShape restingShape;
+   private static float lying;
+   /** The torn trunk of a fresh body is drawn by hand, with its ragged edge; every other layer uses the straight cut of the torn models. */
+   private static boolean trunkByHand;
+   private final PlayerModel<PlayerCorpseEntity> tornWideModel;
+   private final PlayerModel<PlayerCorpseEntity> tornSlimModel;
+   private final HumanoidModel<PlayerCorpseEntity> tornSkeletonModel;
+   private final HumanoidModel<PlayerCorpseEntity> tornAshModel;
    private final PlayerModel<PlayerCorpseEntity> wideModel = (PlayerModel<PlayerCorpseEntity>)this.model;
    private final PlayerModel<PlayerCorpseEntity> slimModel;
    private final HumanoidModel<PlayerCorpseEntity> skeletonModel;
@@ -118,14 +151,21 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
     * against the real `SKELETON_TEXTURE`, unaffected by this change.
     */
    private final HumanoidModel<PlayerCorpseEntity> ashSkeletonModel;
-   private static final float HALF_BODY_LENGTH = 0.9F;
+   /** Notes on the corpse from The Crooked Crawler, only on this client: it draws the halves itself for now; where it holds them; its bones and blood are there. */
+   private static final String CRAWLER_DRAWS = "crookedcrawler_draws", CRAWLER_POINTS = "crookedcrawler_points", CRAWLER_LOOSE = "crookedcrawler_loose";
+   private static final boolean CRAWLER_LOADED = ModList.get().isLoaded("crookedcrawler");
+   public static final String CRAWLER_SCENE = "crookedcrawler_scene";
 
    public PlayerCorpseRenderer(Context context) {
       super(context, new PlayerCorpseRenderer.StaticPlayerModel(context.bakeLayer(ModelLayers.PLAYER), false), 0.0F);
       this.slimModel = new PlayerCorpseRenderer.StaticPlayerModel(context.bakeLayer(ModelLayers.PLAYER_SLIM), true);
       this.skeletonModel = new PlayerCorpseRenderer.StaticHumanoidModel(context.bakeLayer(ModelLayers.SKELETON), false);
-      this.ashSkeletonModel = new PlayerCorpseRenderer.StaticHumanoidModel(buildAshSkeletonRoot(), true);
-      this.addLayer(new PlayerCorpseRenderer.CorpseShroudLayer(this, this.wideModel, this.slimModel));
+      this.ashSkeletonModel = new PlayerCorpseRenderer.StaticHumanoidModel(buildSkeletonRoot(64, false), true);
+      this.tornWideModel = new PlayerCorpseRenderer.StaticPlayerModel(buildTornPlayerRoot(false), false);
+      this.tornSlimModel = new PlayerCorpseRenderer.StaticPlayerModel(buildTornPlayerRoot(true), true);
+      this.tornSkeletonModel = new PlayerCorpseRenderer.StaticHumanoidModel(buildSkeletonRoot(32, true), false);
+      this.tornAshModel = new PlayerCorpseRenderer.StaticHumanoidModel(buildSkeletonRoot(64, true), true);
+      this.addLayer(new PlayerCorpseRenderer.CorpseShroudLayer(this));
       ModelManager modelManager = context.getModelManager();
       this.addLayer(
          new PlayerCorpseRenderer.PhaseGatedArmorLayer(
@@ -133,7 +173,7 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
             new HumanoidModel(context.bakeLayer(ModelLayers.PLAYER_INNER_ARMOR)),
             new HumanoidModel(context.bakeLayer(ModelLayers.PLAYER_OUTER_ARMOR)),
             modelManager,
-            false
+            entity -> !isSkeletonPhase(entity) && !entity.isBisected()
          )
       );
       this.addLayer(
@@ -142,10 +182,49 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
             new HumanoidModel(context.bakeLayer(ModelLayers.SKELETON_INNER_ARMOR)),
             new HumanoidModel(context.bakeLayer(ModelLayers.SKELETON_OUTER_ARMOR)),
             modelManager,
-            true
+            entity -> isSkeletonPhase(entity) && !entity.isBisected()
          )
       );
-      this.addLayer(new ItemInHandLayer(this, context.getItemInHandRenderer()));
+      this.addLayer(
+         new PlayerCorpseRenderer.PhaseGatedArmorLayer(
+            this,
+            new HumanoidModel(buildTornArmorRoot(new CubeDeformation(0.5F))),
+            new HumanoidModel(buildTornArmorRoot(new CubeDeformation(1.0F))),
+            modelManager,
+            PlayerCorpseEntity::isBisected
+         )
+      );
+      this.addLayer(new ItemInHandLayer<>(this, context.getItemInHandRenderer()) {
+         @Override
+         public void render(
+            PoseStack poseStack, MultiBufferSource bufferSource, int packedLight,
+            PlayerCorpseEntity entity, float limbSwing, float limbSwingAmount,
+            float partialTick, float ageInTicks, float netHeadYaw, float headPitch
+         ) {
+            if (activeShape != null && activeShape.part == Ragdoll.Part.LOWER) {
+               return;
+            }
+            super.render(poseStack, bufferSource, packedLight, entity, limbSwing, limbSwingAmount, partialTick, ageInTicks, netHeadYaw, headPitch);
+         }
+
+         @Override
+         protected void renderArmWithItem(
+            LivingEntity wearer, ItemStack stack, ItemDisplayContext context, HumanoidArm arm, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight
+         ) {
+            poseStack.pushPose();
+            if (lying > 0.0F && activeShape != null && restingShape != null && !stack.isEmpty()) {
+               BakedModel shown = Minecraft.getInstance().getItemRenderer().getModel(stack, wearer.level(), wearer, 0);
+               if (!shown.isGui3d() && !shown.isCustomRenderer()) {
+                  Vector3f turn = shown.getTransforms().getTransform(context).rotation;
+                  float side = arm == HumanoidArm.LEFT ? -Mth.DEG_TO_RAD : Mth.DEG_TO_RAD;
+                  Quaternionf how = new Quaternionf().rotationXYZ(turn.x * Mth.DEG_TO_RAD, turn.y * side, turn.z * side);
+                  activeShape.layDown(poseStack, this.getParentModel(), arm, how, lying, restingShape);
+               }
+            }
+            super.renderArmWithItem(wearer, stack, context, arm, poseStack, bufferSource, packedLight);
+            poseStack.popPose();
+         }
+      });
       this.addLayer(new PlayerCorpseRenderer.CorpseDeathCauseTintLayer(this));
    }
 
@@ -186,7 +265,7 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
     * meant to be what's left AFTER that erosion finishes, not subject to it
     * itself.
     */
-   private static ModelPart buildAshSkeletonRoot() {
+   private static ModelPart buildSkeletonRoot(int textureHeight, boolean torn) {
       MeshDefinition mesh = HumanoidModel.createMesh(CubeDeformation.NONE, 0.0F);
       PartDefinition root = mesh.getRoot();
       root.addOrReplaceChild(
@@ -206,7 +285,56 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
       root.addOrReplaceChild(
          "ash_pile", CubeListBuilder.create().texOffs(34, 3).addBox(-3.0F, -3.0F, -3.0F, 6.0F, 3.0F, 6.0F), PartPose.offset(0.0F, 24.0F, 0.0F)
       );
-      return LayerDefinition.create(mesh, 64, 64).bakeRoot();
+      if (torn) {
+         tear(root, "body", 16, 16, CubeDeformation.NONE);
+      }
+
+      return withoutTrunk(LayerDefinition.create(mesh, 64, textureHeight).bakeRoot(), torn);
+   }
+
+   private static ModelPart buildTornPlayerRoot(boolean slim) {
+      MeshDefinition mesh = PlayerModel.createMesh(CubeDeformation.NONE, slim);
+      tear(mesh.getRoot(), "body", 16, 16, CubeDeformation.NONE);
+      tear(mesh.getRoot(), "jacket", 16, 32, new CubeDeformation(0.25F));
+      ModelPart root = withoutTrunk(LayerDefinition.create(mesh, 64, 64).bakeRoot(), true);
+      root.getChild("jacket").skipDraw = true;
+      return root;
+   }
+
+   private static ModelPart buildTornArmorRoot(CubeDeformation size) {
+      MeshDefinition mesh = HumanoidArmorModel.createBodyLayer(size);
+      tear(mesh.getRoot(), "body", 16, 16, size);
+      return withoutTrunk(LayerDefinition.create(mesh, 64, 32).bakeRoot(), true);
+   }
+
+   /** Two halves of the trunk below the whole one: the torn body shows one of them instead. */
+   private static void tear(PartDefinition root, String name, int u, int v, CubeDeformation size) {
+      PartDefinition trunk = root.getChild(name);
+      trunk.addOrReplaceChild("upper", CubeListBuilder.create().texOffs(u, v).addBox(-4.0F, 0.0F, -2.0F, 8.0F, 6.0F, 4.0F, size), PartPose.ZERO);
+      trunk.addOrReplaceChild("lower", CubeListBuilder.create().texOffs(u, v + 6).addBox(-4.0F, 6.0F, -2.0F, 8.0F, 6.0F, 4.0F, size), PartPose.ZERO);
+   }
+
+   private static ModelPart withoutTrunk(ModelPart root, boolean torn) {
+      root.getChild("body").skipDraw = torn;
+      return root;
+   }
+
+   private static void showHalf(ModelPart trunk) {
+      if (trunk.hasChild("upper") && activeShape != null) {
+         trunk.getChild("upper").visible = !trunkByHand && activeShape.part == Ragdoll.Part.UPPER;
+         trunk.getChild("lower").visible = !trunkByHand && activeShape.part == Ragdoll.Part.LOWER;
+      }
+   }
+
+   /** Called at the end of every setupAnim: the parts go to where the body lies. */
+   private static void applyShape(HumanoidModel<PlayerCorpseEntity> model, boolean slim) {
+      if (activeShape != null) {
+         activeShape.apply(model, slim);
+         showHalf(model.body);
+         if (model instanceof PlayerModel<PlayerCorpseEntity> player) {
+            showHalf(player.jacket);
+         }
+      }
    }
 
    private static boolean isSkeletonPhase(PlayerCorpseEntity entity) {
@@ -267,29 +395,131 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
       part.visible = t > 0.0F;
    }
 
-   private static PlayerModel<PlayerCorpseEntity> choosePlayerModel(
-      PlayerCorpseEntity entity, PlayerModel<PlayerCorpseEntity> wideModel, PlayerModel<PlayerCorpseEntity> slimModel
-   ) {
-      return resolveSkin(entity).model() == Model.SLIM ? slimModel : wideModel;
+   private PlayerModel<PlayerCorpseEntity> choosePlayerModel(PlayerCorpseEntity entity) {
+      boolean slim = resolveSkin(entity).model() == Model.SLIM;
+      return entity.isBisected() ? (slim ? this.tornSlimModel : this.tornWideModel) : slim ? this.slimModel : this.wideModel;
    }
 
    public void render(PlayerCorpseEntity entity, float entityYaw, float partialTick, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight) {
-      if (entity.getDecayPhase() == DecayPhase.ASH) {
-         this.model = this.ashSkeletonModel;
-      } else if (isSkeletonPhase(entity)) {
-         this.model = this.skeletonModel;
-      } else {
-         this.model = choosePlayerModel(entity, this.wideModel, this.slimModel);
+      Fall fall = entity.getBodyPose();
+      CompoundTag notes = entity.getPersistentData();
+      if (fall == null || notes.getBoolean(CRAWLER_DRAWS)) {
+         // Not arrived yet, or The Crooked Crawler still holds the halves and asks for the drawing itself a little later
+         return;
       }
 
-      super.render(entity, entityYaw, partialTick, poseStack, bufferSource, packedLight);
+      boolean torn = fall.torn() && entity.isBisected();
+      if (torn && entity.getPoseAge() < 4 && !notes.contains(CRAWLER_SCENE) && CRAWLER_LOADED) {
+         return;
+      }
+
+      if (entity.getDecayPhase() == DecayPhase.ASH) {
+         this.model = torn ? this.tornAshModel : this.ashSkeletonModel;
+      } else if (isSkeletonPhase(entity)) {
+         this.model = torn ? this.tornSkeletonModel : this.skeletonModel;
+      } else {
+         this.model = this.choosePlayerModel(entity);
+      }
+
+      double x = Mth.lerp(partialTick, entity.xOld, entity.getX()), y = Mth.lerp(partialTick, entity.yOld, entity.getY()), z = Mth.lerp(partialTick, entity.zOld, entity.getZ());
+      float buried = entity.buriedDepth(partialTick) * BURIED_DEPTH;
+      for (int i = 0; i < fall.bodies.size(); i++) {
+         Fall.Body body = fall.bodies.get(i);
+         body.drive(notes.contains(CRAWLER_POINTS + i) ? floats(notes.getIntArray(CRAWLER_POINTS + i)) : null);
+         try {
+            activeShape = new BodyShape(body, partialTick, x, y, z);
+            restingShape = new BodyShape(body, partialTick, x, y, z, true);
+            float fallen = entity.getPoseAge() + partialTick - body.delay, takes = (float)body.steps / Fall.STEPS_PER_TICK;
+            float sunk = Mth.clamp(torn ? (fallen - takes) / 8.0F : takes <= 0.0F ? 1.0F : (fallen / takes - 0.35F) / 0.5F, 0.0F, 1.0F);
+            lying = body.isDriven() ? 0.0F : sunk * sunk * (3.0F - 2.0F * sunk);
+            trunkByHand = torn && !isSkeletonPhase(entity);
+            poseStack.pushPose();
+            poseStack.translate(0.0F, -buried, 0.0F);
+            super.render(entity, entityYaw, partialTick, poseStack, bufferSource, packedLight);
+            if (torn) {
+               this.renderWound(entity, fall, body, poseStack, bufferSource, packedLight);
+            }
+
+            poseStack.popPose();
+         } finally {
+            activeShape = null;
+            restingShape = null;
+            lying = 0.0F;
+            trunkByHand = false;
+         }
+      }
+
+      if (torn) {
+         this.renderScene(entity, fall, partialTick, poseStack, bufferSource, new Vec3(x, y, z));
+      }
    }
 
+   private static float[] floats(int[] bits) {
+      float[] out = new float[bits.length];
+      for (int i = 0; i < bits.length; i++) {
+         out[i] = Float.intBitsToFloat(bits[i]);
+      }
+
+      return out;
+   }
+
+   /** The ragged end of a half with everything that sticks out of it. */
+   private void renderWound(PlayerCorpseEntity entity, Fall fall, Fall.Body body, PoseStack poseStack, MultiBufferSource buffers, int light) {
+      if (entity.getDecayPhase() == DecayPhase.ASH) {
+         return;
+      }
+
+      CompoundTag notes = entity.getPersistentData();
+      float loose = notes.contains(CRAWLER_LOOSE) ? notes.getFloat(CRAWLER_LOOSE) : 0.45F;
+      BodyShape.tornEnd(poseStack, texture -> buffers.getBuffer(RenderType.entityCutoutNoCull(texture)), trunkByHand ? resolveSkin(entity).texture() : null, light,
+         activeShape, loose, fall.seed, CorpseBlood.on());
+   }
+
+   /** Bones and blood on the ground. The Crooked Crawler shows its own as long as it remembers the kill; then these take over. */
+   private void renderScene(PlayerCorpseEntity entity, Fall fall, float partialTick, PoseStack poseStack, MultiBufferSource buffers, Vec3 from) {
+      Level level = entity.level();
+      DecayPhase phase = entity.getDecayPhase();
+      float shown = entity.sceneShown(partialTick);
+      if (shown <= 0.0F || phase == DecayPhase.ASH) {
+         return;
+      }
+
+      float wet = switch (phase) {
+         case HOLD_FRESH -> 1.0F;
+         case BUILD -> 1.0F - 0.4F * entity.getPhaseProgress();
+         case HOLD_FULL_SHROUD -> 0.6F;
+         case EROSION -> 0.6F * (1.0F - entity.getPhaseProgress());
+         default -> 0.0F;
+      };
+      if (wet > 0.01F && CorpseBlood.on()) {
+         BLOOD.computeIfAbsent(entity.getId(), id -> new CorpseBlood(level, fall)).render(level, poseStack.last(), buffers, from, wet * shown);
+      }
+
+      if (shown < 1.0F && entity.getPersistentData().contains(CRAWLER_SCENE)) {
+         return;
+      }
+
+      List<Fall.Piece> pieces = fall.pieces(level);
+      for (int i = 0; i < pieces.size(); i++) {
+         Fall.Piece piece = pieces.get(i);
+         if (piece.gone(level) || !CorpseBlood.on() || piece.kind == Fall.FLESH && isSkeletonPhase(entity)) {
+            continue;
+         }
+
+         double x = piece.x(partialTick), y = piece.y(partialTick), z = piece.z(partialTick);
+         int light = LevelRenderer.getLightColor(level, BlockPos.containing(x, y + 0.1, z));
+         poseStack.pushPose();
+         poseStack.translate(x - from.x, y - from.y, z - from.z);
+         poseStack.mulPose(Axis.YP.rotation(piece.angle(0, partialTick)));
+         poseStack.mulPose(Axis.XP.rotation(piece.angle(1, partialTick)));
+         poseStack.mulPose(Axis.ZP.rotation(piece.angle(2, partialTick)));
+         CorpseGore.piece(poseStack.last(), buffers.getBuffer(RenderType.entityCutoutNoCull(CorpseGore.TEXTURE)), light, piece.kind, fall.seed + i);
+         poseStack.popPose();
+      }
+   }
+
+   /** The parts of the model are put in place one by one, the body as a whole is not turned. */
    protected void setupRotations(PlayerCorpseEntity entity, PoseStack poseStack, float ageInTicks, float rotationYaw, float partialTick, float scale) {
-      super.setupRotations(entity, poseStack, ageInTicks, rotationYaw, partialTick, scale);
-      poseStack.translate(0.0, 0.15, 0.0);
-      poseStack.mulPose(Axis.XP.rotationDegrees(90.0F));
-      poseStack.translate(0.0, -0.9F, 0.0);
    }
 
    protected void scale(PlayerCorpseEntity entity, PoseStack poseStack, float partialTickTime) {
@@ -374,8 +604,16 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
     * static type is the more general Level and isn't guaranteed to exposes the client particle-
     * spawning overload without a cast this class has no other reason to need.
     */
+   private static final Map<Integer, CorpseBlood> BLOOD = new HashMap<>();
    private static final Map<Integer, Integer> LAST_ASH_PARTICLE_TICK = new HashMap<>();
    private static final float ASH_PARTICLE_COUNT_SCALE = 60.0F;
+
+   /** Frees what was kept for a corpse that is no longer in the client level. */
+   public static void forget(int entityId) {
+      LAST_ASH_PARTICLE_TICK.remove(entityId);
+      BLOOD.remove(entityId);
+      BlendedTextureCache.release(entityId);
+   }
 
    private static void maybeSpawnAshParticles(PlayerCorpseEntity entity, int stageLow, int stageHigh) {
       Integer lastTick = LAST_ASH_PARTICLE_TICK.get(entity.getId());
@@ -461,17 +699,11 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
    }
 
    private static final class CorpseShroudLayer extends RenderLayer<PlayerCorpseEntity, HumanoidModel<PlayerCorpseEntity>> {
-      private final PlayerModel<PlayerCorpseEntity> wideModel;
-      private final PlayerModel<PlayerCorpseEntity> slimModel;
+      private final PlayerCorpseRenderer renderer;
 
-      CorpseShroudLayer(
-         RenderLayerParent<PlayerCorpseEntity, HumanoidModel<PlayerCorpseEntity>> parent,
-         PlayerModel<PlayerCorpseEntity> wideModel,
-         PlayerModel<PlayerCorpseEntity> slimModel
-      ) {
-         super(parent);
-         this.wideModel = wideModel;
-         this.slimModel = slimModel;
+      CorpseShroudLayer(PlayerCorpseRenderer renderer) {
+         super(renderer);
+         this.renderer = renderer;
       }
 
       public void render(
@@ -489,10 +721,13 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
          DecayPhase phase = entity.getDecayPhase();
          if (PlayerCorpseRenderer.isShroudCovering(entity)) {
             int entityId = entity.getId();
-            PlayerModel<PlayerCorpseEntity> playerModel = PlayerCorpseRenderer.choosePlayerModel(entity, this.wideModel, this.slimModel);
+            PlayerModel<PlayerCorpseEntity> playerModel = this.renderer.choosePlayerModel(entity);
+            boolean byHand = trunkByHand;
+            trunkByHand = false;
             playerModel.setupAnim(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
             boolean hatWasVisible = playerModel.hat.visible;
             playerModel.hat.visible = false;
+            trunkByHand = byHand;
 
             try {
                if (phase == DecayPhase.EROSION) {
@@ -526,17 +761,35 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
 
    private static final class PhaseGatedArmorLayer
       extends HumanoidArmorLayer<PlayerCorpseEntity, HumanoidModel<PlayerCorpseEntity>, HumanoidModel<PlayerCorpseEntity>> {
-      private final boolean skeletonPhase;
+      private final Predicate<PlayerCorpseEntity> when;
 
       PhaseGatedArmorLayer(
          RenderLayerParent<PlayerCorpseEntity, HumanoidModel<PlayerCorpseEntity>> parent,
          HumanoidModel<PlayerCorpseEntity> innerModel,
          HumanoidModel<PlayerCorpseEntity> outerModel,
          ModelManager modelManager,
-         boolean skeletonPhase
+         Predicate<PlayerCorpseEntity> when
       ) {
          super(parent, innerModel, outerModel, modelManager);
-         this.skeletonPhase = skeletonPhase;
+         this.when = when;
+      }
+
+      @Override
+      protected void setPartVisibility(HumanoidModel<PlayerCorpseEntity> model, EquipmentSlot slot) {
+         super.setPartVisibility(model, slot);
+         if (activeShape == null || activeShape.part == Ragdoll.Part.WHOLE) {
+            return;
+         }
+
+         boolean upper = activeShape.part == Ragdoll.Part.UPPER;
+         if (upper == (slot == EquipmentSlot.LEGS || slot == EquipmentSlot.FEET)) {
+            model.setAllVisible(false);
+         }
+
+         boolean byHand = trunkByHand;
+         trunkByHand = false;
+         showHalf(model.body);
+         trunkByHand = byHand;
       }
 
       public void render(
@@ -551,7 +804,7 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
          float netHeadYaw,
          float headPitch
       ) {
-         if (PlayerCorpseRenderer.isSkeletonPhase(entity) == this.skeletonPhase) {
+         if (this.when.test(entity)) {
             super.render(poseStack, bufferSource, packedLight, entity, limbSwing, limbSwingAmount, partialTick, ageInTicks, netHeadYaw, headPitch);
          }
       }
@@ -576,6 +829,12 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
          this.ashPile = hasAshPile ? root.getChild("ash_pile") : null;
       }
 
+      /** The model only draws the parts listed here, and vanilla does not know the ash pile. */
+      @Override
+      protected Iterable<ModelPart> bodyParts() {
+         return this.ashPile == null ? super.bodyParts() : Iterables.concat(super.bodyParts(), List.of(this.ashPile));
+      }
+
       public void setupAnim(PlayerCorpseEntity entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch) {
          // A corpse is a static object. Passing live head yaw/pitch into the skeleton model made
          // the skull move independently while lying down and amplified every ASH-phase seam.
@@ -591,6 +850,10 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
          this.resetAshState();
          if (entity.getDecayPhase() == DecayPhase.ASH) {
             this.applyAshAppearance(entity.getPhaseProgress());
+         }
+         PlayerCorpseRenderer.applyShape(this, false);
+         if (this.ashPile != null && activeShape != null) {
+            activeShape.under(this.ashPile);
          }
       }
 
@@ -640,13 +903,28 @@ public class PlayerCorpseRenderer extends LivingEntityRenderer<PlayerCorpseEntit
    }
 
    private static class StaticPlayerModel extends PlayerModel<PlayerCorpseEntity> {
+      private final boolean slimArms;
+
       StaticPlayerModel(ModelPart root, boolean slim) {
          super(root, slim);
+         this.slimArms = slim;
       }
 
       public void setupAnim(PlayerCorpseEntity entity, float limbSwing, float limbSwingAmount, float ageInTicks, float netHeadYaw, float headPitch) {
          super.setupAnim(entity, 0.0F, 0.0F, 0.0F, netHeadYaw, headPitch);
+         this.head.visible = true;
+         this.body.visible = true;
+         this.leftArm.visible = true;
+         this.rightArm.visible = true;
+         this.leftLeg.visible = true;
+         this.rightLeg.visible = true;
+         this.leftSleeve.visible = true;
+         this.rightSleeve.visible = true;
+         this.leftPants.visible = true;
+         this.rightPants.visible = true;
+         this.jacket.visible = true;
          this.applyHatCoverage(entity);
+         PlayerCorpseRenderer.applyShape(this, this.slimArms);
       }
 
       /**

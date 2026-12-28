@@ -2,7 +2,9 @@ package com.playercorpse.entity;
 
 import com.mojang.logging.LogUtils;
 import com.playercorpse.CorpsePlacement;
+import com.playercorpse.SavedItems;
 import com.playercorpse.block.entity.GraveMarkerBlockEntity;
+import com.playercorpse.menu.EntityLootContainer;
 import com.playercorpse.menu.PlayerCorpseMenu;
 import com.playercorpse.registry.PlayerCorpseMenus;
 import com.playercorpse.registry.PlayerCorpseBlocks;
@@ -47,8 +49,8 @@ import org.slf4j.Logger;
 public class PlayerGraveMarkerEntity extends LivingEntity {
    private static final Logger LOGGER = LogUtils.getLogger();
    public static final float MAX_DURABILITY = 4.0F;
-   private final SimpleContainer inventory = new SimpleContainer(PlayerCorpseEntity.CONTAINER_SIZE);
-   private final SimpleContainer equipment = new SimpleContainer(PlayerCorpseEntity.EQUIPMENT_SIZE);
+   private final SimpleContainer inventory = new EntityLootContainer(this, PlayerCorpseEntity.CONTAINER_SIZE);
+   private final SimpleContainer equipment = new EntityLootContainer(this, PlayerCorpseEntity.EQUIPMENT_SIZE);
    private final int[] generalOriginalSlot = new int[PlayerCorpseEntity.CONTAINER_SIZE];
    private boolean placementValidated;
 
@@ -182,7 +184,7 @@ public class PlayerGraveMarkerEntity extends LivingEntity {
    }
 
    public void remove(RemovalReason reason) {
-      if (!this.level().isClientSide() && !this.isInventoryEmpty()) {
+      if (reason.shouldDestroy() && !this.level().isClientSide() && !this.isInventoryEmpty()) {
          this.dropContainer(this.inventory);
          this.dropContainer(this.equipment);
       }
@@ -221,20 +223,10 @@ public class PlayerGraveMarkerEntity extends LivingEntity {
    }
 
    public void addAdditionalSaveData(CompoundTag compound) {
-      compound.put("Items", this.inventory.createTag(this.registryAccess()));
-      compound.put("Equipment", this.equipment.createTag(this.registryAccess()));
-      compound.putIntArray("GeneralOriginalSlots", this.generalOriginalSlot);
+      SavedItems.save(compound, this.inventory, this.generalOriginalSlot, this.equipment, this.registryAccess());
    }
 
    public void readAdditionalSaveData(CompoundTag compound) {
-      this.inventory.fromTag(compound.getList("Items", 10), this.registryAccess());
-      if (compound.contains("Equipment")) {
-         this.equipment.fromTag(compound.getList("Equipment", 10), this.registryAccess());
-      }
-
-      int[] savedOriginalSlots = compound.getIntArray("GeneralOriginalSlots");
-      if (savedOriginalSlots.length == PlayerCorpseEntity.CONTAINER_SIZE) {
-         System.arraycopy(savedOriginalSlots, 0, this.generalOriginalSlot, 0, PlayerCorpseEntity.CONTAINER_SIZE);
-      }
+      SavedItems.load(compound, this.inventory, this.generalOriginalSlot, this.equipment, this.registryAccess());
    }
 }

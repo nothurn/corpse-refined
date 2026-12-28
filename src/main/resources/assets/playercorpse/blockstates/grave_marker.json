@@ -1,5 +1,187 @@
 {
   "variants": {
-    "": { "model": "playercorpse:block/grave_marker" }
+    "style=cross": {
+      "model": "playercorpse:block/grave_marker"
+    },
+    "facing=north,mound=none,style=stone": {
+      "model": "playercorpse:block/grave_stone_none"
+    },
+    "facing=east,mound=none,style=stone": {
+      "model": "playercorpse:block/grave_stone_none",
+      "y": 90
+    },
+    "facing=south,mound=none,style=stone": {
+      "model": "playercorpse:block/grave_stone_none",
+      "y": 180
+    },
+    "facing=west,mound=none,style=stone": {
+      "model": "playercorpse:block/grave_stone_none",
+      "y": 270
+    },
+    "facing=north,mound=dirt,style=stone": {
+      "model": "playercorpse:block/grave_stone_dirt"
+    },
+    "facing=east,mound=dirt,style=stone": {
+      "model": "playercorpse:block/grave_stone_dirt",
+      "y": 90
+    },
+    "facing=south,mound=dirt,style=stone": {
+      "model": "playercorpse:block/grave_stone_dirt",
+      "y": 180
+    },
+    "facing=west,mound=dirt,style=stone": {
+      "model": "playercorpse:block/grave_stone_dirt",
+      "y": 270
+    },
+    "facing=north,mound=sand,style=stone": {
+      "model": "playercorpse:block/grave_stone_sand"
+    },
+    "facing=east,mound=sand,style=stone": {
+      "model": "playercorpse:block/grave_stone_sand",
+      "y": 90
+    },
+    "facing=south,mound=sand,style=stone": {
+      "model": "playercorpse:block/grave_stone_sand",
+      "y": 180
+    },
+    "facing=west,mound=sand,style=stone": {
+      "model": "playercorpse:block/grave_stone_sand",
+      "y": 270
+    },
+    "facing=north,mound=red_sand,style=stone": {
+      "model": "playercorpse:block/grave_stone_red_sand"
+    },
+    "facing=east,mound=red_sand,style=stone": {
+      "model": "playercorpse:block/grave_stone_red_sand",
+      "y": 90
+    },
+    "facing=south,mound=red_sand,style=stone": {
+      "model": "playercorpse:block/grave_stone_red_sand",
+      "y": 180
+    },
+    "facing=west,mound=red_sand,style=stone": {
+      "model": "playercorpse:block/grave_stone_red_sand",
+      "y": 270
+    },
+    "facing=north,mound=gravel,style=stone": {
+      "model": "playercorpse:block/grave_stone_gravel"
+    },
+    "facing=east,mound=gravel,style=stone": {
+      "model": "playercorpse:block/grave_stone_gravel",
+      "y": 90
+    },
+    "facing=south,mound=gravel,style=stone": {
+      "model": "playercorpse:block/grave_stone_gravel",
+      "y": 180
+    },
+    "facing=west,mound=gravel,style=stone": {
+      "model": "playercorpse:block/grave_stone_gravel",
+      "y": 270
+    },
+    "facing=north,mound=stones,style=stone": {
+      "model": "playercorpse:block/grave_stone_stones"
+    },
+    "facing=east,mound=stones,style=stone": {
+      "model": "playercorpse:block/grave_stone_stones",
+      "y": 90
+    },
+    "facing=south,mound=stones,style=stone": {
+      "model": "playercorpse:block/grave_stone_stones",
+      "y": 180
+    },
+    "facing=west,mound=stones,style=stone": {
+      "model": "playercorpse:block/grave_stone_stones",
+      "y": 270
+    },
+    "facing=north,mound=none,style=pet": {
+      "model": "playercorpse:block/grave_pet_none"
+    },
+    "facing=east,mound=none,style=pet": {
+      "model": "playercorpse:block/grave_pet_none",
+      "y": 90
+    },
+    "facing=south,mound=none,style=pet": {
+      "model": "playercorpse:block/grave_pet_none",
+      "y": 180
+    },
+    "facing=west,mound=none,style=pet": {
+      "model": "playercorpse:block/grave_pet_none",
+      "y": 270
+    },
+    "facing=north,mound=dirt,style=pet": {
+      "model": "playercorpse:block/grave_pet_dirt"
+    },
+    "facing=east,mound=dirt,style=pet": {
+      "model": "playercorpse:block/grave_pet_dirt",
+      "y": 90
+    },
+    "facing=south,mound=dirt,style=pet": {
+      "model": "playercorpse:block/grave_pet_dirt",
+      "y": 180
+    },
+    "facing=west,mound=dirt,style=pet": {
+      "model": "playercorpse:block/grave_pet_dirt",
+      "y": 270
+    },
+    "facing=north,mound=sand,style=pet": {
+      "model": "playercorpse:block/grave_pet_sand"
+    },
+    "facing=east,mound=sand,style=pet": {
+      "model": "playercorpse:block/grave_pet_sand",
+      "y": 90
+    },
+    "facing=south,mound=sand,style=pet": {
+      "model": "playercorpse:block/grave_pet_sand",
+      "y": 180
+    },
+    "facing=west,mound=sand,style=pet": {
+      "model": "playercorpse:block/grave_pet_sand",
+      "y": 270
+    },
+    "facing=north,mound=red_sand,style=pet": {
+      "model": "playercorpse:block/grave_pet_red_sand"
+    },
+    "facing=east,mound=red_sand,style=pet": {
+      "model": "playercorpse:block/grave_pet_red_sand",
+      "y": 90
+    },
+    "facing=south,mound=red_sand,style=pet": {
+      "model": "playercorpse:block/grave_pet_red_sand",
+      "y": 180
+    },
+    "facing=west,mound=red_sand,style=pet": {
+      "model": "playercorpse:block/grave_pet_red_sand",
+      "y": 270
+    },
+    "facing=north,mound=gravel,style=pet": {
+      "model": "playercorpse:block/grave_pet_gravel"
+    },
+    "facing=east,mound=gravel,style=pet": {
+      "model": "playercorpse:block/grave_pet_gravel",
+      "y": 90
+    },
+    "facing=south,mound=gravel,style=pet": {
+      "model": "playercorpse:block/grave_pet_gravel",
+      "y": 180
+    },
+    "facing=west,mound=gravel,style=pet": {
+      "model": "playercorpse:block/grave_pet_gravel",
+      "y": 270
+    },
+    "facing=north,mound=stones,style=pet": {
+      "model": "playercorpse:block/grave_pet_stones"
+    },
+    "facing=east,mound=stones,style=pet": {
+      "model": "playercorpse:block/grave_pet_stones",
+      "y": 90
+    },
+    "facing=south,mound=stones,style=pet": {
+      "model": "playercorpse:block/grave_pet_stones",
+      "y": 180
+    },
+    "facing=west,mound=stones,style=pet": {
+      "model": "playercorpse:block/grave_pet_stones",
+      "y": 270
+    }
   }
 }

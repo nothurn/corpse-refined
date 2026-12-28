@@ -1,9 +1,11 @@
 package com.playercorpse;
 
+import com.mojang.logging.LogUtils;
 import net.neoforged.neoforge.common.ModConfigSpec;
 import net.neoforged.neoforge.common.ModConfigSpec.BooleanValue;
 import net.neoforged.neoforge.common.ModConfigSpec.Builder;
 import net.neoforged.neoforge.common.ModConfigSpec.DoubleValue;
+import net.neoforged.neoforge.common.ModConfigSpec.IntValue;
 import net.neoforged.neoforge.common.ModConfigSpec.LongValue;
 
 public final class PlayerCorpseConfig {
@@ -105,19 +107,11 @@ public final class PlayerCorpseConfig {
          }
       )
       .defineInRange("force_despawn_ticks", 51840000L, 1L, Long.MAX_VALUE);
-   public static final BooleanValue DECAY_ITEM_LOSS_ENABLED = BUILDER.comment(
-         new String[]{
-            "EXPERIMENTAL, default OFF, and currently NOT implemented: intended to let decay actually",
-            "remove a percentage of the corpse's stored items over time, on top of the purely cosmetic",
-            "skeleton-visual decay above. Left as a reserved config placeholder pending a decision on",
-            "whether to build this out; toggling it currently has no effect."
-         }
+   private static final int CURRENT_CONFIG_VERSION = 1;
+   private static final IntValue CONFIG_VERSION = BUILDER.comment(
+         "Written by the mod. It remembers that old default timings were already updated, so timings you set yourself are never changed. Leave it as it is."
       )
-      .define("decay_item_loss_enabled", false);
-   public static final DoubleValue DECAY_ITEM_LOSS_PERCENT = BUILDER.comment(
-         "Reserved for the same not-yet-implemented feature as decay_item_loss_enabled above."
-      )
-      .defineInRange("decay_item_loss_percent", 0.25, 0.0, 1.0);
+      .defineInRange("config_version", 0, 0, Integer.MAX_VALUE);
    public static final BooleanValue HUD_ARROW_ENABLED = BUILDER.comment(
          new String[]{
             "Whether a small HUD arrow pointing toward your most recent not-yet-looted, not-fully-",
@@ -172,22 +166,54 @@ public final class PlayerCorpseConfig {
          }
       )
       .define("always_spawn_grave_marker", false);
+   public static final BooleanValue QUICK_RESTORE_ON_SNEAK = BUILDER.comment(
+         "If true, sneak + right-clicking a corpse or grave auto-equips armor/offhand and restores items straight into their original slots."
+      )
+      .define("quick_restore_on_sneak", true);
+   public static final LongValue OWNER_ONLY_LOOT_SECONDS = BUILDER.comment(
+         new String[]{
+            "Optional multiplayer corpse protection window in real seconds after death.",
+            "0 (default) = anyone can loot immediately as before. Values > 0 restrict looting to the",
+            "corpse owner (and server operators) until the timer expires."
+         }
+      )
+      .defineInRange("owner_only_loot_seconds", 0L, 0L, 86400L);
+
+   public static final BooleanValue HAND_BURIAL_ENABLED = BUILDER.comment(
+         new String[]{
+            "Hold right-click with a shovel on a corpse for three seconds to bury it. Everything it carried",
+            "lies in the grave, and you can write on the stone. A single click still opens the corpse."
+         }
+      )
+      .define("hand_burial_enabled", true);
+   public static final BooleanValue PET_CORPSES_ENABLED = BUILDER.comment(
+         new String[]{
+            "Tamed animals stay where they died instead of vanishing. They do not decay. Bury them with a",
+            "shovel, or after pet_grave_ticks they get a small grave by themselves. Saddle, armor and chest",
+            "contents lie in the grave. Single animals can be left out with the entity type tag",
+            "playercorpse:no_pet_corpse."
+         }
+      )
+      .define("pet_corpses_enabled", true);
+   public static final LongValue PET_GRAVE_TICKS = BUILDER.comment("Ticks until a pet nobody buried gets its grave by itself. Default of 24000 is one Minecraft day.")
+      .defineInRange("pet_grave_ticks", 24000L, 20L, Long.MAX_VALUE);
+   public static final BooleanValue LOYAL_DOG_ENABLED = BUILDER.comment(
+         "If you die, the closest of your dogs that is not told to sit goes to your corpse and stays with it until you come back."
+      )
+      .define("loyal_dog_enabled", true);
 
    public static final ModConfigSpec SPEC = BUILDER.build();
-
-   private static boolean decayDefaultsChecked;
 
    /**
     * Replaces only the exact former 10.5-minute test preset or the exact
     * 30-minute preset that superseded it. Any individually customised timing
     * remains untouched.
     */
-   public static synchronized void migrateDecayDefaults() {
-      if (decayDefaultsChecked) {
+   public static void migrateDecayDefaults() {
+      if (CONFIG_VERSION.get() >= CURRENT_CONFIG_VERSION) {
          return;
       }
 
-      decayDefaultsChecked = true;
       boolean formerTestPreset = HOLD_FRESH_TICKS.get() == 2400L
          && DECAY_TICKS.get() == 2400L
          && HOLD_FULL_SHROUD_TICKS.get() == 1800L
@@ -207,7 +233,14 @@ public final class PlayerCorpseConfig {
          SHROUD_EROSION_TICKS.set(DEFAULT_SHROUD_EROSION_TICKS);
          HOLD_FULL_SKELETON_TICKS.set(DEFAULT_HOLD_FULL_SKELETON_TICKS);
          ASH_TICKS.set(DEFAULT_ASH_TICKS);
+      }
+
+      CONFIG_VERSION.set(CURRENT_CONFIG_VERSION);
+      try {
          SPEC.save();
+      } catch (RuntimeException e) {
+         // A write-protected file must not stop the game. The new values apply anyway.
+         LogUtils.getLogger().warn("Could not save the updated defaults", e);
       }
    }
 

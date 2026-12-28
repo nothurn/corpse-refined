@@ -2,6 +2,68 @@
 
 All notable changes to Corpse: Refined are documented here.
 
+## 2.3.0 - 2026-12-26
+
+**Bury the dead yourself, and pets leave a body too.**
+
+Server and players need the same version.
+
+### Added
+
+- Bury a corpse yourself: hold right-click with a shovel for three seconds. The body sinks into the ground and a gravestone takes its place, with everything it carried still inside. On stone it becomes a pile of stones. A single click still opens the corpse.
+- You can write on the gravestone, just like on a sign. Right-click an empty grave of yours to change the text.
+- Lay up to three flowers on a grave.
+- Tamed animals stay where they died, with their own fur, collar, saddle and armor. They do not decay. Bury them with a shovel, or they get a small grave by themselves after one day. It shows their name and how many days you had together.
+- Saddle, armor and chest contents of a pet lie in its body and later in its grave.
+- If you die, your closest dog that is not told to sit goes to your corpse, sits down next to it and waits there until you come back.
+- If The Crooked Crawler 1.3.0 or newer drags your body into its burrow, you find it there with everything in it. Up here the arrow still leads to the place where you died, and in the burrow it leads to your body.
+- German translation for the new texts.
+- Each part can be turned off in the config: `hand_burial_enabled`, `pet_corpses_enabled` and `loyal_dog_enabled`. Modpacks can leave out single animals with the entity type tag `playercorpse:no_pet_corpse`.
+
+## 2.2.0 - Unreleased
+
+### Changed
+
+- The body falls now. It gives way at the knees, tips over and comes to rest with real joints, and it lies differently every time. On stairs, slopes, walls and edges it adapts to the ground. This works on its own, no other mod is needed.
+- Everyone nearby sees the same body in the same pose, and it stays that way after a restart.
+- If The Crooked Crawler 1.2.0 or newer tore you apart, the corpse is exactly the two halves you saw falling, in the same place.
+- Wounds, bones, blood stains and pools have new textures. Stains lie flat on the ground and do not hang over an edge.
+- Armor sits on the body from the first moment, and held swords and tools lie down flat with it.
+- If you turn blood off in The Crooked Crawler, a torn corpse shows no blood and no bones either, only plain dark cuts.
+
+### Fixed
+
+- Fixed items lying loose on the ground when a corpse turned to ash on top of a flower, a torch or a crop. The grave now takes the closest free spot. Only if there is none nearby, thin grass or snow makes room for it.
+- If there is no free spot at all, the corpse stays with its items until there is one.
+- Dying in deep water puts the grave near the surface now, not on the sea floor.
+- Graves no longer end up inside the spawn protection of a server, where only admins could open them.
+- Clicks now go through an empty corpse, so you can reach what is behind it.
+- With owner protection turned on, other players and explosions can no longer break a grave while it is locked.
+- Axes now mine graves at the normal speed for wood.
+- The HUD arrow to your corpse is back after you relog. It now stays until the corpse is opened, emptied or gone, and dying again without items no longer replaces it.
+- Decaying corpses need far fewer textures now. Many corpses at once should stutter less.
+- If you set the corpse timings to the exact old defaults (10.5 or 30 minutes in total), they are no longer reset at every start.
+- A write-protected config file no longer stops the game from starting.
+- The ash pile under a nearly decayed corpse is visible now.
+- The title of the corpse and grave window is readable now. It used to be drawn outside the window.
+- Pointing at an item in the corpse window shows its name and details again.
+
+### Removed
+
+- Removed the config options `decay_item_loss_enabled` and `decay_item_loss_percent`. They never did anything.
+
+## 2.1.2
+
+### Fixed
+
+- Fixed an item duplication: a corpse window that stayed open after the player was moved far away or into another dimension, or after the corpse was unloaded, could still hand out items that were also kept in the corpse. The window now closes as soon as the corpse is gone, more than eight blocks away, or in another dimension.
+- Items placed into the window of a corpse that had already decayed are no longer lost.
+- The "take everything" button no longer works on a corpse window that is no longer valid.
+- Fixed items coming back to the wrong slots after a corpse or grave was unloaded and loaded again, for example when you died far away. Armor with gaps (only a helmet and boots) ended up on the wrong body part, and partial stacks were merged. Every item now keeps its slot.
+- Existing corpses and graves load without losing anything, but their items may still come back in different slots. Every new corpse keeps them exactly.
+- Fixed a spare helmet, chestplate or shield in the inventory taking the place of the one you were wearing. Whatever was in the offhand, like torches or a totem, now goes back to the offhand.
+- Armor you cannot put on because you already wear something else no longer takes the original slot of another item.
+
 ## 2.0.3 - Unreleased
 
 ### Fixed

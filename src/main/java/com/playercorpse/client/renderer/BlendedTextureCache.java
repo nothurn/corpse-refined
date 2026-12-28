@@ -17,9 +17,7 @@ import org.slf4j.Logger;
 /**
  * Single-draw-call crossfade between two source stage textures, premixed
  * pixel-by-pixel on the CPU, cached per (entity, slot) and only regenerated
- * when (stageLow, stageHigh, frac, baseTexture) actually changes - in
- * practice once per tick at most, since phase progress only changes on tick
- * boundaries. Shared by the shroud erosion crossfade and the ash overlay
+ * when (stageLow, stageHigh, frac, baseTexture) actually changes. Shared by the shroud erosion crossfade and the ash overlay
  * (RECOVERY.md section 7).
  *
  * WHY this exists, not just what it does: the historical "shroud flickers
@@ -51,20 +49,33 @@ import org.slf4j.Logger;
  * always-opaque formula made the ash phase read as a growing overlay rather
  * than genuine material loss).
  *
- * Accepted downside, per RECOVERY.md: the final blended texture generated
- * for a given (entity, slot) stays resident on the GPU for the rest of the
- * client session after that entity is removed, because RenderLayer has no
- * "entity removed" hook to trigger cleanup - a few KB per corpse. Every
- * regeneration WHILE the entity is alive properly releases its own previous
- * texture first (see getOrCreate below), so this leak is bounded to one
- * texture per (entity, slot) that ever existed, not one per tick.
+ * frac only moves in FRAC_STEPS steps per stage, so a slowly decaying corpse
+ * gets a new texture every few ticks at most instead of every single tick.
+ * The previous texture of the same (entity, slot) is released with each new
+ * one, and release(entityId) drops the last one once the corpse leaves the
+ * client level.
  */
 public final class BlendedTextureCache {
    private static final Logger LOGGER = LogUtils.getLogger();
    private static final Map<String, CacheEntry> CACHE = new HashMap<>();
    private static final Map<ResourceLocation, Float> MEAN_EROSION_CACHE = new HashMap<>();
 
+   private static final int FRAC_STEPS = 32;
+
    private BlendedTextureCache() {
+   }
+
+   /** Called once a corpse is gone from the client level. */
+   public static void release(int entityId) {
+      String suffix = "_" + entityId;
+      CACHE.entrySet().removeIf(entry -> {
+         if (!entry.getKey().endsWith(suffix)) {
+            return false;
+         }
+
+         Minecraft.getInstance().getTextureManager().release(entry.getValue().location());
+         return true;
+      });
    }
 
    /**
@@ -112,6 +123,7 @@ public final class BlendedTextureCache {
       int entityId, String slot, ResourceLocation stageLow, ResourceLocation stageHigh, float frac, @Nullable ResourceLocation baseTexture
    ) {
       String cacheId = slot + "_" + entityId;
+      frac = (float)Math.floor(frac * FRAC_STEPS) / FRAC_STEPS;
       CacheKey key = new CacheKey(stageLow, stageHigh, frac, baseTexture);
       CacheEntry existing = CACHE.get(cacheId);
       if (existing != null && existing.key.equals(key)) {
@@ -124,9 +136,7 @@ public final class BlendedTextureCache {
       DynamicTexture texture = new DynamicTexture(blended);
       texture.upload();
       // release() safely closes whatever was previously registered at this location (our own prior
-      // generation for this entity/slot), so at most one live GPU texture per (entity, slot) exists
-      // while the corpse is alive - only the final generation outlives despawn, per the accepted
-      // tradeoff documented above.
+      // generation for this entity/slot), so at most one live GPU texture per (entity, slot) exists.
       textureManager.release(location);
       textureManager.register(location, texture);
       CACHE.put(cacheId, new CacheEntry(key, location));

@@ -22,6 +22,7 @@ public class PlayerCorpseScreen extends AbstractContainerScreen<PlayerCorpseMenu
       super(menu, playerInventory, title);
       this.imageWidth = 176;
       this.imageHeight = 272;
+      this.titleLabelY = 24;
       this.inventoryLabelY = 174;
    }
 
@@ -36,6 +37,12 @@ public class PlayerCorpseScreen extends AbstractContainerScreen<PlayerCorpseMenu
             .bounds(this.leftPos + 8, this.topPos + 146, buttonWidth, 18)
             .build()
       );
+   }
+
+   @Override
+   public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+      super.render(guiGraphics, mouseX, mouseY, partialTick);
+      this.renderTooltip(guiGraphics, mouseX, mouseY);
    }
 
    protected void renderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY) {

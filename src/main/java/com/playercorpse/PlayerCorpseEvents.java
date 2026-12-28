@@ -1,6 +1,8 @@
 package com.playercorpse;
 
 import com.mojang.logging.LogUtils;
+import com.playercorpse.block.GraveMarkerBlock;
+import com.playercorpse.block.entity.GraveMarkerBlockEntity;
 import com.playercorpse.entity.DeathCauseCategory;
 import com.playercorpse.entity.PlayerCorpseEntity;
 import com.playercorpse.registry.PlayerCorpseEntities;
@@ -11,18 +13,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.animal.Wolf;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDropsEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import org.slf4j.Logger;
 
 public final class PlayerCorpseEvents {
@@ -100,19 +107,45 @@ public final class PlayerCorpseEvents {
 
                corpse.setOwner(player.getUUID(), player.getGameProfile().getName());
                corpse.setDeathCauseCategory(DeathCauseCategory.fromDamageSource(event.getSource()));
+               // Optional zero-dependency bridge with The Crooked Crawler: if player was ripped in half at the waist
+               // within the last 20 ticks, mark the real lootable PlayerCorpseEntity as bisected!
+               CompoundTag persistent = player.getPersistentData();
+               if (persistent.contains("crookedcrawler_bisected_tick")) {
+                  long bisectedTick = persistent.getLong("crookedcrawler_bisected_tick");
+                  float ripX = persistent.getFloat("crookedcrawler_bisected_rx");
+                  float ripZ = persistent.getFloat("crookedcrawler_bisected_rz");
+                  persistent.remove("crookedcrawler_bisected_tick");
+                  persistent.remove("crookedcrawler_bisected_rx");
+                  persistent.remove("crookedcrawler_bisected_rz");
+                  long age = level.getGameTime() - bisectedTick;
+                  if (age >= 0L && age <= 20L) {
+                     int seed = level.getRandom().nextInt(1_000_000);
+                     corpse.setBisected(true, ripX, ripZ, seed);
+                     corpse.setBodyPose(CorpsePose.fromCrawler(level, persistent.getCompound(CorpsePose.FROM_CRAWLER), spawnPosition, ripX, ripZ, seed), 0);
+                  }
+                  persistent.remove(CorpsePose.FROM_CRAWLER);
+               }
+               if (corpse.getBodyPose() == null) {
+                  corpse.setBodyPose(fall(level, player, event.getSource(), spawnPosition), 0);
+               }
                if (heldItemAtDeath != null && !heldItemAtDeath.isEmpty()) {
                   corpse.setHeldItemForRender(heldItemAtDeath);
                }
 
                int nextFallbackSlot = 0;
+               List<ItemEntity> overflowDrops = new ArrayList<>();
 
                for (int i = 0; i < drops.size(); i++) {
                   ItemStack stack = drops.get(i);
-                  int equipmentIndex = PlayerCorpseEntity.equipmentContainerIndex(player.getEquipmentSlotForItem(stack));
+                  int originalSlot = dropOriginalSlots.get(i);
+                  // Only what was worn goes into the equipment slots: a spare helmet in the inventory used to take
+                  // the place of the worn one. The item type only decides for drops of unknown origin.
+                  int equipmentIndex = originalSlot >= 0
+                     ? PlayerCorpseEntity.equipmentIndexForPlayerInventorySlot(originalSlot)
+                     : PlayerCorpseEntity.equipmentContainerIndex(player.getEquipmentSlotForItem(stack));
                   if (equipmentIndex >= 0 && corpse.getEquipment().getItem(equipmentIndex).isEmpty()) {
                      corpse.getEquipment().setItem(equipmentIndex, stack);
                   } else {
-                     int originalSlot = dropOriginalSlots.get(i);
                      int targetSlot = originalSlot >= 0 ? PlayerCorpseEntity.generalSlotForPlayerInventorySlot(originalSlot) : -1;
                      if (targetSlot < 0 || !corpse.getInventory().getItem(targetSlot).isEmpty()) {
                         while (nextFallbackSlot < 36 && !corpse.getInventory().getItem(nextFallbackSlot).isEmpty()) {
@@ -123,8 +156,7 @@ public final class PlayerCorpseEvents {
                      }
 
                      if (targetSlot >= 36) {
-                        ItemEntity overflow = new ItemEntity(level, spawnPosition.x, spawnPosition.y + 0.5, spawnPosition.z, stack);
-                        level.addFreshEntity(overflow);
+                        overflowDrops.add(new ItemEntity(level, spawnPosition.x, spawnPosition.y + 0.5, spawnPosition.z, stack));
                      } else {
                         corpse.getInventory().setItem(targetSlot, stack);
                         // Recovery fix (2026-08-11): originalSlot is read from Inventory.getContainerSize()'s
@@ -145,14 +177,50 @@ public final class PlayerCorpseEvents {
                   }
                }
 
-               level.addFreshEntity(corpse);
+               corpse.syncEquipmentDisplay();
+               if (!level.addFreshEntity(corpse)) {
+                  LOGGER.warn("[PlayerCorpse] Corpse spawn was rejected at {}; keeping the original drops", spawnPosition);
+                  return;
+               }
+
+               event.getDrops().clear();
+               overflowDrops.forEach(level::addFreshEntity);
                PlayerCorpseCorpseTracker.setActiveCorpse(player, level, corpse);
                String deathCause = event.getSource().getLocalizedDeathMessage(player).getString();
+               corpse.setDeathDetails(deathCause, System.currentTimeMillis() / 1000L);
                PlayerCorpseDeathHistory.record(level, player, corpse, deathCause);
-               event.getDrops().clear();
+               if (PlayerCorpseConfig.LOYAL_DOG_ENABLED.get()) {
+                  GuardCorpseGoal.call(level, player, corpse);
+               }
             }
          }
       }
    }
 
+   /** The body goes on from how the player stood and moved, pushed away from whatever struck them. */
+   private static Fall fall(ServerLevel level, ServerPlayer player, DamageSource source, Vec3 safe) {
+      Vec3 from = source.getSourcePosition();
+      Vec3 push = from != null && from.distanceToSqr(player.position()) > 1.0E-4 ? player.position().subtract(from) : null;
+      boolean flat = player.isSleeping() || player.isVisuallySwimming() || player.isFallFlying();
+      return CorpsePose.collapse(level, player.position(), player.yBodyRot, flat, player.getKnownMovement(), push, level.getRandom(), safe);
+   }
+
+   @SubscribeEvent
+   public void onWolfJoins(EntityJoinLevelEvent event) {
+      if (!event.getLevel().isClientSide() && event.getEntity() instanceof Wolf wolf) {
+         wolf.goalSelector.addGoal(3, new GuardCorpseGoal(wolf));
+      }
+   }
+
+   /** The owner protection of a grave also counts for breaking it, not only for opening it. */
+   @SubscribeEvent
+   public void onGraveBreak(BlockEvent.BreakEvent event) {
+      if (event.getPlayer() instanceof ServerPlayer player && event.getLevel().getBlockEntity(event.getPos()) instanceof GraveMarkerBlockEntity grave) {
+         long lockedSeconds = grave.getRemainingOwnerLockSeconds(player);
+         if (lockedSeconds > 0L) {
+            event.setCanceled(true);
+            player.displayClientMessage(GraveMarkerBlock.protectedMessage(lockedSeconds), true);
+         }
+      }
+   }
 }

@@ -225,3 +225,8 @@ tasks.register('publishDiscordRelease', Exec) {
             file('tools/Publish-DiscordRelease.ps1').absolutePath,
             '-ProjectDirectory', projectDir.absolutePath
 }
+
+// The test class is only for development.
+tasks.named('jar').configure {
+    exclude '**/PruefungGameTests*', 'data/playercorpse/structure*/empty.nbt'
+}
